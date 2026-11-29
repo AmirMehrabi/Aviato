@@ -41,6 +41,7 @@
             <div class="min-w-0 space-y-4">
                 <p class="text-xs font-bold text-slate-400">ماشین مجازی <span dir="ltr">#{{ $vm->id }}</span></p>
                 <h1 class="break-words text-2xl font-black tracking-tight text-slate-950 sm:text-3xl" dir="auto">{{ $vm->display_name }}</h1>
+                <a class="inline-flex text-sm font-bold text-blue-700 hover:underline" href="{{ route('admin.virtual-machines.history', ['vm' => $vm->uuid]) }}">تاریخچه ماشین</a>
                 <div class="flex flex-wrap items-center gap-3 text-sm font-bold text-slate-500">
                     <span class="break-all" dir="ltr">{{ $vm->name }}</span>
                     @php

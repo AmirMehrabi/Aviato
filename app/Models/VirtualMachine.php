@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\VmHistory;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
@@ -119,7 +120,6 @@ class VirtualMachine extends Model
     protected static function booted(): void
     {
         static::creating(function (VirtualMachine $virtualMachine): void {
-            $virtualMachine->uuid ??= (string) Str::uuid();
             $virtualMachine->tax_exempt ??= true;
 
             if (! $virtualMachine->project_id && $virtualMachine->customer_id) {
@@ -130,6 +130,52 @@ class VirtualMachine extends Model
             if (! $virtualMachine->created_by_customer_id && $virtualMachine->customer_id) {
                 $virtualMachine->created_by_customer_id = $virtualMachine->customer_id;
             }
+        });
+    }
+
+    public function save(array $options = [])
+    {
+        if (! $this->exists) {
+            $this->uuid ??= (string) Str::uuid();
+        }
+
+        if ($this->exists && ! $this->isDirty(VmHistory::TRACKED_FIELDS)) {
+            return parent::save($options);
+        }
+
+        return $this->getConnection()->transaction(function () use ($options): bool {
+            $before = $this->exists
+                ? $this->newModelQuery()->whereKey($this->getKey())->lockForUpdate()->first()
+                : null;
+
+            if (! parent::save($options)) {
+                return false;
+            }
+
+            $after = $this->newModelQuery()->whereKey($this->getKey())->first();
+            if ($after) {
+                app(VmHistory::class)->changed($after, $before?->getAttributes() ?? [], $after->getAttributes());
+            }
+
+            return true;
+        });
+    }
+
+    public function delete()
+    {
+        if (! $this->exists) {
+            return parent::delete();
+        }
+
+        return $this->getConnection()->transaction(function () {
+            $before = $this->newModelQuery()->whereKey($this->getKey())->lockForUpdate()->first();
+            $deleted = parent::delete();
+
+            if ($deleted && $before) {
+                app(VmHistory::class)->purged($before);
+            }
+
+            return $deleted;
         });
     }
 

@@ -38,6 +38,7 @@ use App\Http\Controllers\Admin\VirtualMachineConsoleController;
 use App\Http\Controllers\Admin\VirtualMachineController;
 use App\Http\Controllers\Admin\VmBundleController;
 use App\Http\Controllers\Admin\VmConfigurationController;
+use App\Http\Controllers\Admin\VmHistoryController;
 use App\Http\Controllers\Admin\WalletController;
 use App\Http\Controllers\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Auth\CustomerEmailVerificationController;
@@ -346,6 +347,8 @@ Route::domain($adminDomain)->middleware('portal.host:admin')->group(function () 
             ->name('admin.virtual-machines.console.show');
         Route::post('virtual-machines/{virtualMachine}/console/session', [VirtualMachineConsoleController::class, 'session'])
             ->name('admin.virtual-machines.console.session');
+        Route::get('virtual-machines/history', VmHistoryController::class)
+            ->name('admin.virtual-machines.history');
         Route::resource('virtual-machines', VirtualMachineController::class)
             ->parameters(['virtual-machines' => 'virtualMachine'])
             ->names('admin.virtual-machines');

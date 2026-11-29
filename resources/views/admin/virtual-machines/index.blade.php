@@ -87,9 +87,12 @@ document.addEventListener('alpine:init', () => {
             <p class="mt-2 text-sm text-slate-500">اتصال VM به مشتری، Proxmox و محاسبه PAYG.</p>
         </div>
 
-@adminRoute('admin.virtual-machines.create')
-<a href="{{ route('admin.virtual-machines.create') }}" class="rounded-lg bg-[#0069FF] px-5 py-3 text-sm font-black text-white">VM جدید</a>
-@endadminRoute
+        <div class="flex flex-wrap items-center gap-3">
+            <a href="{{ route('admin.virtual-machines.history') }}" class="rounded-lg border border-slate-200 bg-white px-5 py-3 text-sm font-bold text-blue-700 hover:bg-slate-50">تاریخچه ماشین‌ها</a>
+            @adminRoute('admin.virtual-machines.create')
+                <a href="{{ route('admin.virtual-machines.create') }}" class="rounded-lg bg-[#0069FF] px-5 py-3 text-sm font-black text-white">VM جدید</a>
+            @endadminRoute
+        </div>
 
     </div>
 

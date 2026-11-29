@@ -12,7 +12,7 @@ class VmActivityRecorder
     public function record(VirtualMachine $vm, string $event, string $outcome, string $title, ?string $detail = null, ?Customer $actor = null, array $metadata = []): ?VmActivity
     {
         try {
-            return $vm->activities()->create([
+            $activity = $vm->activities()->create([
                 'actor_customer_id' => $actor?->id,
                 'event' => $event,
                 'outcome' => $outcome,
@@ -25,5 +25,9 @@ class VmActivityRecorder
 
             return null;
         }
+
+        app(VmHistory::class)->activity($vm, $activity, $actor);
+
+        return $activity;
     }
 }
