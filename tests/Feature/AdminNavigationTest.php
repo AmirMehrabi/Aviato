@@ -6,8 +6,10 @@ use App\Enums\AdminRole;
 use App\Models\Customer;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Notifications\TicketDatabaseNotification;
 use App\Support\AdminNavigation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class AdminNavigationTest extends TestCase
@@ -129,20 +131,36 @@ class AdminNavigationTest extends TestCase
             ->assertJsonPath('groups.0.items.0.url', route('admin.billing.rates.index'));
     }
 
-    public function test_ticket_badge_counts_only_tickets_awaiting_admin_response(): void
+    public function test_ticket_badge_counts_only_the_viewers_unread_ticket_notifications(): void
     {
-        $customer = Customer::factory()->create();
-        foreach ([Ticket::STATUS_OPEN, Ticket::STATUS_PENDING, Ticket::STATUS_ANSWERED, Ticket::STATUS_CLOSED] as $status) {
-            Ticket::create([
-                'number' => 'NAV-'.$status, 'customer_id' => $customer->id,
-                'subject' => 'Navigation badge', 'status' => $status, 'priority' => Ticket::PRIORITY_NORMAL,
-            ]);
+        $ticket = Ticket::create([
+            'number' => 'NAV-1',
+            'customer_id' => Customer::factory()->create()->id,
+            'subject' => 'Navigation badge',
+            'status' => Ticket::STATUS_ANSWERED,
+            'priority' => Ticket::PRIORITY_NORMAL,
+        ]);
+        $support = User::factory()->create(['role' => AdminRole::Support]);
+        $otherSupport = User::factory()->create(['role' => AdminRole::Support]);
+        $accountant = User::factory()->create(['role' => AdminRole::Accountant]);
+
+        foreach ([$support, $otherSupport, $accountant] as $recipient) {
+            $recipient->notify(new TicketDatabaseNotification($ticket, 'reply', 'Ticket reply', 'New reply'));
         }
-        $this->actingAs(User::factory()->create(['role' => AdminRole::Support]), 'admin');
-        $this->get('https://admin.localhost/profile')->assertOk()
-            ->assertSee('aria-label="1 تیکت در انتظار پاسخ مدیر"', false);
-        $this->actingAs(User::factory()->create(['role' => AdminRole::Accountant]), 'admin');
-        $this->get('https://admin.localhost/profile')->assertOk()
-            ->assertDontSee('تیکت در انتظار پاسخ مدیر');
+        $support->unreadNotifications()->firstOrFail()->markAsRead();
+        $support->notify(new TicketDatabaseNotification($ticket, 'reply', 'Ticket reply', 'Another reply'));
+        $support->notifications()->create([
+            'id' => (string) Str::uuid(),
+            'type' => 'non-ticket-notification',
+            'data' => [],
+        ]);
+
+        $this->actingAs($support, 'admin')->get('https://admin.localhost/profile')->assertOk()
+            ->assertSee('ticketUnreadCount: 1', false)
+            ->assertSee('اعلان خوانده‌نشده تیکت');
+
+        $this->actingAs($accountant, 'admin')->get('https://admin.localhost/profile')->assertOk()
+            ->assertSee('ticketUnreadCount: 0', false)
+            ->assertDontSee('اعلان خوانده‌نشده تیکت');
     }
 }
