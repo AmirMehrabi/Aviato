@@ -11,7 +11,9 @@ class ChangelogPageTest extends TestCase
     {
         $this->get('/changelog')
             ->assertOk()
-            ->assertSeeInOrder(['نسخه 1.4.0', 'نسخه 1.3.5', 'نسخه 1.2.0', 'نسخه 1.1.0'])
+            ->assertSeeInOrder(['نسخه 1.5.0', 'نسخه 1.4.0', 'نسخه 1.3.5', 'نسخه 1.2.0', 'نسخه 1.1.0'])
+            ->assertSee('یکشنبه هشتم آذر ۱۴۰۵')
+            ->assertSee('نمودار ترافیک سرور، پیش‌فاکتور فضای کاری و مدیریت آسان‌تر دامنه')
             ->assertSee('دوشنبه هجدهم آبان ۱۴۰۵')
             ->assertSee('کنسول سرور')
             ->assertSee('شارژ کیف پول و شفافیت هزینه‌ها')
