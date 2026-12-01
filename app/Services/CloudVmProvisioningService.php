@@ -81,7 +81,7 @@ class CloudVmProvisioningService
         $storage = $mapping?->storage ?: (trim((string) ($data['storage'] ?? '')) ?: $image->storage);
         $osTemplate = trim((string) ($data['os_template'] ?? '')) ?: $image->name;
         $networkBridge = $mapping?->network_bridge ?: (trim((string) ($data['network_bridge'] ?? '')) ?: $image->network_bridge);
-        $vlanTag = $mapping?->vlan_tag ?? $image->vlan_tag;
+        $vlanTag = $mapping !== null ? $mapping->vlan_tag : $image->vlan_tag;
 
         $vm = DB::transaction(function () use ($customer, $project, $data, $image, $location, $provider, $server, $bundle, $resources, $password, $username, $sshPublicKey, $node, $storage, $osTemplate, $networkBridge, $vlanTag, $mapping, $placement): VirtualMachine {
             $osPrefix = self::OS_PREFIXES[$image->os_family] ?? 'VM';

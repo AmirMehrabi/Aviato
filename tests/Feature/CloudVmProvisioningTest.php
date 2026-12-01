@@ -14,8 +14,10 @@ use App\Models\ProjectMember;
 use App\Models\ProxmoxServer;
 use App\Models\VirtualMachine;
 use App\Models\VmBundle;
+use App\Services\CloudVmProvisioningService;
 use App\Services\IpPoolService;
 use App\Services\ProjectAccessService;
+use App\Services\ProxmoxPlacementService;
 use App\Services\ProxmoxService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
@@ -80,6 +82,44 @@ class CloudVmProvisioningTest extends TestCase
         ]);
 
         Bus::assertDispatched(ProvisionCloudVirtualMachine::class, fn ($job) => $job->options['initial_password'] === $password);
+    }
+
+    public function test_provisioning_uses_the_selected_node_vlan_even_when_it_is_blank(): void
+    {
+        $customer = Customer::factory()->create();
+        [$image, $bundle] = $this->catalog('192.168.10.51');
+        $image->update(['vlan_tag' => 200]);
+        $mapping = $image->nodeMappings()->create([
+            'proxmox_server_id' => $image->proxmox_server_id,
+            'node' => $image->node,
+            'template_vmid' => $image->template_vmid,
+            'storage' => $image->storage,
+            'network_bridge' => $image->network_bridge,
+            'is_enabled' => true,
+        ]);
+
+        $this->mock(ProxmoxPlacementService::class, function ($mock) use ($mapping): void {
+            $mock->shouldReceive('select')->twice()->andReturnUsing(fn () => [
+                'mapping' => $mapping->fresh(),
+                'snapshot' => [],
+            ]);
+        });
+
+        $untagged = app(CloudVmProvisioningService::class)->create($customer, [
+            'cloud_image_id' => $image->id,
+            'vm_bundle_id' => $bundle->id,
+        ], dispatch: false)['vm'];
+
+        $this->assertSame($mapping->id, $untagged->cloud_image_node_mapping_id);
+        $this->assertNull($untagged->vlan_tag);
+
+        $mapping->update(['vlan_tag' => 200]);
+        $tagged = app(CloudVmProvisioningService::class)->create($customer, [
+            'cloud_image_id' => $image->id,
+            'vm_bundle_id' => $bundle->id,
+        ], dispatch: false)['vm'];
+
+        $this->assertSame(200, $tagged->vlan_tag);
     }
 
     public function test_customer_create_page_marks_images_without_available_ip(): void
