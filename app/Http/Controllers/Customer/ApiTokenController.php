@@ -13,7 +13,7 @@ class ApiTokenController extends Controller
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100'],
             'abilities' => ['nullable', 'array'],
-            'abilities.*' => ['string', 'in:wallet:read,vm:read,vm:create,vm:delete'],
+            'abilities.*' => ['string', 'in:wallet:read,vm:read,vm:create,vm:delete,vm:operate'],
         ]);
 
         $token = $request->user('customer')->createToken($data['name'], array_values($data['abilities'] ?? ['wallet:read']));

@@ -46,6 +46,7 @@ class VirtualMachineResource extends JsonResource
             'ip_address' => $vm->ip_address,
             'login_username' => $vm->login_username,
             'status' => $vm->status,
+            'power_generation' => (int) data_get($vm->desired_state, 'power_generation', 0),
             'provisioning_status' => $vm->provisioning_status,
             'is_deleting' => $vm->isDeleting(),
             'is_deleted' => $vm->isDeleted(),

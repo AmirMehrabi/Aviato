@@ -11,10 +11,23 @@ use Illuminate\Validation\ValidationException;
 
 class VmOperationService
 {
-    public function request(VirtualMachine $vm, string $action, string $actorType, ?int $actorId, ?int $generation = null): VmOperation
+    public function request(VirtualMachine $vm, string $action, string $actorType, ?int $actorId, ?int $generation = null, ?string $requestKey = null, ?\Closure $authorize = null): VmOperation
     {
-        $operation = DB::transaction(function () use ($vm, $action, $actorType, $actorId, $generation) {
+        $operation = DB::transaction(function () use ($vm, $action, $actorType, $actorId, $generation, $requestKey, $authorize) {
             $vm = VirtualMachine::whereKey($vm->id)->lockForUpdate()->firstOrFail();
+            if ($requestKey !== null) {
+                $existing = $vm->operations()->where('actor_type', $actorType)->where('actor_id', $actorId)
+                    ->where('details->request_key', $requestKey)->first();
+                if ($existing) {
+                    if ($existing->action !== $action || $existing->details['request_generation'] !== $generation) {
+                        abort(409, 'Idempotency-Key was already used with a different request.');
+                    }
+
+                    return $existing;
+                }
+            }
+
+            $authorize?->__invoke($vm);
             if ($vm->isActionLocked() || $vm->pendingUpgradeOrders()->exists()) {
                 throw ValidationException::withMessages(['server' => 'یک درخواست دیگر برای این سرور در حال انجام است. نتیجه را در همین صفحه دنبال کنید.']);
             }
@@ -26,9 +39,14 @@ class VmOperationService
             return $vm->operations()->create([
                 'active_vm_id' => $vm->id, 'action' => $action, 'actor_type' => $actorType,
                 'actor_id' => $actorId, 'parent_id' => $parent,
-                'details' => ['node' => $vm->node, 'vmid' => $vm->vmid, 'source' => $actorType.'_'.($action === 'shutdown' ? 'stop' : $action)],
+                'details' => ['node' => $vm->node, 'vmid' => $vm->vmid, 'source' => $actorType.'_'.($action === 'shutdown' ? 'stop' : $action),
+                    'request_key' => $requestKey, 'request_generation' => $generation],
             ]);
         });
+        if (! $operation->wasRecentlyCreated) {
+            return $operation;
+        }
+
         // The scheduler also picks up queued records if dispatch is interrupted.
         try {
             ProcessVmOperation::dispatch($operation->id)->onQueue(ProvisionCloudVirtualMachine::QUEUE);

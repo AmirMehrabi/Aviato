@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Resources\Api\NetworkBillingPeriodResource;
 use App\Http\Resources\Api\VirtualMachineResource;
 use App\Models\AppSetting;
 use App\Models\CloudImage;
@@ -12,11 +13,16 @@ use App\Models\Project;
 use App\Models\VirtualMachine;
 use App\Models\VmBundle;
 use App\Models\VmBundleLocationMapping;
+use App\Models\VmNetworkBillingPeriod;
+use App\Models\VmOperation;
 use App\Services\CloudVmProvisioningService;
 use App\Services\CustomerVmQuotaService;
 use App\Services\IpPoolService;
+use App\Services\NetworkBillingPolicyService;
+use App\Services\NetworkUsageReportService;
 use App\Services\ProjectAccessService;
 use App\Services\VirtualMachineDeletionService;
+use App\Services\VmOperationService;
 use App\Services\WalletService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -71,6 +77,15 @@ class VirtualMachineController extends Controller
                     'id' => $bundle->id, 'name' => $bundle->name, 'cpu_cores' => (int) $bundle->cpu_cores,
                     'ram_gb' => (int) $bundle->ram_gb, 'disk_gb' => (int) $bundle->disk_gb,
                     'monthly_price' => (int) $bundle->monthly_price, 'hourly_price' => $bundle->hourly_price,
+                    'network' => [
+                        'enabled' => (bool) $bundle->network_accounting_enabled,
+                        'included_bytes' => (int) $bundle->network_included_bytes_monthly,
+                        'direction' => $bundle->network_usage_direction,
+                        'price_per_unit' => (int) $bundle->network_overage_price,
+                        'price_unit_bytes' => (int) $bundle->network_overage_price_unit_bytes,
+                        'timezone' => $bundle->network_billing_timezone,
+                        'currency' => AppSetting::currency(),
+                    ],
                 ])->values(),
                 'os_families' => $images->groupBy('os_family')->map(fn ($group, $family) => ['key' => $family, 'label' => Str::headline($family), 'versions' => $group->pluck('os_version')->filter()->unique()->values()])->values(),
                 'wallet' => ['balance' => (int) $wallet->balance, 'currency' => AppSetting::currency(), 'display_amount' => $this->wallets->format((int) $wallet->balance)],
@@ -181,6 +196,114 @@ class VirtualMachineController extends Controller
         $result = $this->deletions->requestDelete($vm, 'api');
 
         return VirtualMachineResource::make($result['vm']->load(['project', 'bundle', 'cloudImage', 'infrastructureLocation']))->additional(['meta' => ['request_id' => $request->attributes->get('api_request_id'), 'deletion_status' => $result['status'], 'queued' => $result['queued'], 'finalized' => $result['finalized']]]);
+    }
+
+    public function networkUsage(Request $request, Project $project, VirtualMachine $virtualMachine, NetworkBillingPolicyService $policies, NetworkUsageReportService $reports): JsonResponse
+    {
+        $vm = $this->visibleVm($request, $project, $virtualMachine);
+        $policy = $policies->effective($vm);
+        $now = now()->toImmutable()->utc();
+        $summary = $reports->vmSummary($vm, $now);
+        $period = ($summary['is_current'] ?? false) ? $summary['period'] : null;
+        $recorded = $period !== null;
+
+        if (! $period && $policy['enabled']) {
+            [$start, $end, $calendar] = $policies->unrecordedPeriodBounds($vm, $now, $policy['timezone']);
+            $period = new VmNetworkBillingPeriod([
+                'period_start' => $start, 'period_end' => $end, 'timezone' => $policy['timezone'],
+                'direction' => $policy['direction'], 'included_bytes' => $policy['included_bytes'],
+                'price_per_unit' => $policy['price_per_unit'], 'price_unit_bytes' => $policy['price_unit_bytes'],
+                'currency' => $policy['currency'], 'policy_snapshot' => ['calendar' => $calendar],
+            ]);
+        }
+
+        $traffic = $period ? $reports->trafficForRange(
+            $vm,
+            $period->period_start->copy()->setTimezone($period->timezone),
+            $period->period_end->copy()->setTimezone($period->timezone),
+        ) : ['daily' => [], 'dataState' => ['partial' => 0, 'missing' => 0]];
+
+        return response()->json([
+            'data' => [
+                'enabled' => $policy['enabled'],
+                'current_period' => $period ? NetworkBillingPeriodResource::make($period)->resolve($request) : null,
+                'period_recorded' => $recorded,
+                'latest_interval_end' => $summary['latest_bucket']?->interval_end->toIso8601String(),
+                'daily' => $traffic['daily'],
+                'incomplete_intervals' => $traffic['dataState'],
+            ],
+            'meta' => ['request_id' => $request->attributes->get('api_request_id')],
+        ]);
+    }
+
+    public function networkPeriods(Request $request, Project $project, VirtualMachine $virtualMachine): AnonymousResourceCollection
+    {
+        $vm = $this->visibleVm($request, $project, $virtualMachine);
+        $query = $request->validate(['per_page' => ['sometimes', 'integer', 'between:1,100']]);
+
+        return NetworkBillingPeriodResource::collection(
+            $vm->networkBillingPeriods()->latest('period_start')->paginate($query['per_page'] ?? 25)->withQueryString(),
+        )->additional(['meta' => ['request_id' => $request->attributes->get('api_request_id')]]);
+    }
+
+    public function storeOperation(Request $request, Project $project, VirtualMachine $virtualMachine, VmOperationService $operations): JsonResponse
+    {
+        $vm = $this->visibleVm($request, $project, $virtualMachine, manage: true);
+        $customer = $this->customer($request);
+        $action = $request->validate([
+            'action' => ['required', Rule::in(['start', 'shutdown', 'restart', 'force-stop'])],
+            'power_generation' => ['required', 'integer', 'min:0'],
+            'confirm_force_stop' => ['exclude_unless:action,force-stop', 'required', 'accepted'],
+        ])['action'];
+        $key = Validator::make(['idempotency_key' => $request->header('Idempotency-Key')], [
+            'idempotency_key' => ['required', 'string', 'regex:/\A[A-Za-z0-9._:-]{1,128}\z/'],
+        ])->validate()['idempotency_key'];
+
+        abort_if($customer->isSuspended(), 403, 'The account is suspended.');
+
+        $operation = $operations->request(
+            $vm, $action, 'customer', $customer->id, $request->integer('power_generation'), hash('sha256', $key),
+            function (VirtualMachine $lockedVm) use ($action): void {
+                $lockedVm->loadMissing(['project.owner', 'customer', 'proxmoxServer', 'infrastructureLocation.hetznerAccount']);
+                $hasInfrastructure = ($lockedVm->isProxmox() && $lockedVm->proxmoxServer && $lockedVm->node && $lockedVm->vmid)
+                    || ($lockedVm->isHetzner() && $lockedVm->infrastructureLocation?->hetznerAccount && $lockedVm->remote_id);
+                abort_unless(! $lockedVm->isLxc() && $hasInfrastructure && $lockedVm->provisioning_status === VirtualMachine::PROVISION_READY,
+                    409, 'Power operations are unavailable for this VM.');
+                if (in_array($action, ['start', 'restart'], true)) {
+                    $owner = $lockedVm->project?->owner ?? $lockedVm->customer;
+                    abort_if(! $owner || $owner->isSuspended() || $this->wallets->isWalletDepleted($owner),
+                        409, 'The workspace owner cannot currently power on the VM.');
+                }
+                abort_if($action === 'restart' && ! $lockedVm->isRunning(), 409, 'Restart requires a running VM.');
+            },
+        );
+
+        $location = route('api.v1.virtual-machines.operations.show', [$project, $vm, $operation]);
+
+        return $this->operationResponse($request, $operation->refresh(), 202)->header('Location', $location);
+    }
+
+    public function showOperation(Request $request, Project $project, VirtualMachine $virtualMachine, string $operation): JsonResponse
+    {
+        $vm = $this->visibleVm($request, $project, $virtualMachine);
+
+        return $this->operationResponse($request, $vm->operations()
+            ->whereIn('action', ['start', 'shutdown', 'restart', 'force-stop'])->findOrFail($operation));
+    }
+
+    private function operationResponse(Request $request, VmOperation $operation, int $status = 200): JsonResponse
+    {
+        return response()->json([
+            'data' => [
+                'id' => $operation->id,
+                'action' => $operation->action,
+                'status' => $operation->status,
+                'created_at' => $operation->created_at->toIso8601String(),
+                'started_at' => $operation->started_at?->toIso8601String(),
+                'finished_at' => $operation->finished_at?->toIso8601String(),
+            ],
+            'meta' => ['request_id' => $request->attributes->get('api_request_id')],
+        ], $status);
     }
 
     private function customer(Request $request): Customer

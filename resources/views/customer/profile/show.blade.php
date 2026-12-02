@@ -109,7 +109,7 @@
             @csrf
             <input name="name" value="{{ old('name') }}" required maxlength="100" placeholder="مثلا: سرور مانیتورینگ" class="min-w-0 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold focus:border-[#0069FF] focus:outline-none">
             <div class="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
-                @foreach (['wallet:read' => 'کیف پول', 'vm:read' => 'خواندن VM', 'vm:create' => 'ساخت VM', 'vm:delete' => 'حذف VM'] as $ability => $label)
+                @foreach (['wallet:read' => 'کیف پول', 'vm:read' => 'خواندن VM', 'vm:create' => 'ساخت VM', 'vm:delete' => 'حذف VM', 'vm:operate' => 'عملیات روشن و خاموش VM'] as $ability => $label)
                     <label class="inline-flex items-center gap-1"><input type="checkbox" name="abilities[]" value="{{ $ability }}" @checked(in_array($ability, old('abilities', ['wallet:read']), true))> <span dir="ltr">{{ $ability }}</span></label>
                 @endforeach
             </div>

@@ -4,6 +4,7 @@ use App\Http\Controllers\Admin\ProxmoxServerController;
 use App\Http\Controllers\Api\HesabroTestCallbackController;
 use App\Http\Controllers\Api\IpdrDeliveryController;
 use App\Http\Controllers\Api\MeteringInventoryController;
+use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\VirtualMachineController;
 use App\Http\Controllers\Api\WalletController;
 use App\Http\Middleware\IpdrIntegrationAuth;
@@ -25,6 +26,8 @@ Route::post('internal/v1/metering/usage', IpdrDeliveryController::class)
     ->middleware([IpdrIntegrationAuth::class, 'throttle:120,1']);
 
 Route::prefix('v1')->middleware(['api.audit', 'auth:sanctum', 'throttle:60,1'])->group(function (): void {
+    Route::get('projects', [ProjectController::class, 'index'])->middleware('abilities:vm:read')->name('api.v1.projects.index');
+
     Route::prefix('projects/{project}/wallet')->middleware('abilities:wallet:read')->group(function (): void {
         Route::get('/', [WalletController::class, 'show'])->name('api.v1.wallet.show');
         Route::get('transactions', [WalletController::class, 'transactions'])->name('api.v1.wallet.transactions');
@@ -41,6 +44,14 @@ Route::prefix('v1')->middleware(['api.audit', 'auth:sanctum', 'throttle:60,1'])-
         Route::get('{virtual_machine}', [VirtualMachineController::class, 'show'])
             ->middleware('abilities:vm:read')
             ->name('api.v1.virtual-machines.show');
+        Route::get('{virtual_machine}/network-usage', [VirtualMachineController::class, 'networkUsage'])
+            ->middleware('abilities:vm:read')->name('api.v1.virtual-machines.network-usage.show');
+        Route::get('{virtual_machine}/network-usage/periods', [VirtualMachineController::class, 'networkPeriods'])
+            ->middleware('abilities:vm:read')->name('api.v1.virtual-machines.network-usage.periods.index');
+        Route::post('{virtual_machine}/operations', [VirtualMachineController::class, 'storeOperation'])
+            ->middleware('abilities:vm:operate')->name('api.v1.virtual-machines.operations.store');
+        Route::get('{virtual_machine}/operations/{operation}', [VirtualMachineController::class, 'showOperation'])
+            ->whereNumber('operation')->middleware('abilities:vm:read')->name('api.v1.virtual-machines.operations.show');
         Route::post('/', [VirtualMachineController::class, 'store'])
             ->middleware('abilities:vm:create')
             ->name('api.v1.virtual-machines.store');

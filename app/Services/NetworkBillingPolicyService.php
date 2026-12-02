@@ -33,22 +33,13 @@ class NetworkBillingPolicyService
     public function periodFor(VirtualMachine $vm, CarbonInterface $instant): VmNetworkBillingPeriod
     {
         $instant = $instant->toImmutable()->utc();
-        $periods = $vm->networkBillingPeriods();
         $existing = $this->storedPeriodAt($vm, $instant);
         if ($existing) {
             return $existing;
         }
 
         $policy = $this->effective($vm);
-        [$start, $end, $policy['calendar']] = $this->periodBounds($instant->setTimezone($policy['timezone']));
-
-        // Stored periods retain their dates even when a VM's timezone changes.
-        $previous = (clone $periods)->where('period_end', '>', $start)
-            ->where('period_end', '<=', $instant)->latest('period_end')->first();
-        $next = (clone $periods)->where('period_start', '>', $instant)
-            ->where('period_start', '<', $end)->oldest('period_start')->first();
-        $start = $previous?->period_end ?? $start;
-        $end = $next?->period_start ?? $end;
+        [$start, $end, $policy['calendar']] = $this->unrecordedPeriodBounds($vm, $instant, $policy['timezone']);
 
         $customer = $vm->project?->owner ?? $vm->customer;
 
@@ -67,6 +58,23 @@ class NetworkBillingPolicyService
             'currency' => $policy['currency'],
             'policy_snapshot' => $policy,
         ]);
+    }
+
+    /** @return array{CarbonImmutable, CarbonImmutable, string} */
+    public function unrecordedPeriodBounds(VirtualMachine $vm, CarbonImmutable $instant, string $timezone): array
+    {
+        $periods = $vm->networkBillingPeriods();
+        [$start, $end, $calendar] = $this->periodBounds($instant->setTimezone($timezone));
+
+        // Stored periods retain their dates even when a VM's timezone changes.
+        $previous = (clone $periods)->where('period_end', '>', $start)
+            ->where('period_end', '<=', $instant)->latest('period_end')->first();
+        $next = (clone $periods)->where('period_start', '>', $instant)
+            ->where('period_start', '<', $end)->oldest('period_start')->first();
+        $start = $previous?->period_end ?? $start;
+        $end = $next?->period_start ?? $end;
+
+        return [$start, $end, $calendar];
     }
 
     public function periodDays(VirtualMachine $vm, CarbonImmutable $local): int

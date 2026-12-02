@@ -17,10 +17,12 @@ use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Http\Middleware\CheckAbilities;
 use Laravel\Sanctum\Http\Middleware\CheckForAnyAbility;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -98,6 +100,36 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(fn (Request $request): bool => $request->is('api/*')
             || $request->routeIs('marketing.domains.check')
             || ($request->routeIs('customer.domains.*', 'customer.alias.*.customer.domains.*') && $request->expectsJson()));
+        $exceptions->respond(function (Response $response, Throwable $exception, Request $request) {
+            if (! $request->is('api/v1/*') || ! $response instanceof JsonResponse) {
+                return $response;
+            }
+
+            $body = $response->getData(true);
+            $status = $response->getStatusCode();
+            if ($status < 400 || isset($body['error']['code'])) {
+                return $response;
+            }
+
+            $code = match ($status) {
+                403 => 'forbidden',
+                404 => 'not_found',
+                409 => 'conflict',
+                422 => 'validation_error',
+                429 => 'rate_limited',
+                default => $status >= 500 ? 'server_error' : 'request_failed',
+            };
+            $message = $status >= 500 ? 'The request could not be completed.' : (($body['message'] ?? null) ?: (Response::$statusTexts[$status] ?? 'Request failed.'));
+            $body = $status >= 500 ? ['message' => $message] : $body;
+            $body['error'] = ['code' => $code, 'message' => $message];
+            if (isset($body['errors'])) {
+                $body['error']['fields'] = $body['errors'];
+            }
+            $requestId = $request->attributes->get('api_request_id') ?: (string) Str::uuid();
+            $body['meta']['request_id'] = $requestId;
+
+            return $response->setData($body)->header('X-Request-Id', $requestId);
+        });
         $exceptions->render(function (AuthenticationException $exception, Request $request) {
             if (! $request->is('api/*')) {
                 return null;
