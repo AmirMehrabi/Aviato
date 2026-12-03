@@ -61,6 +61,8 @@
             profileUrl: @js(route('customer.profile.show', [], false)),
             quota: @js($quota),
             namePeriod: @js(now()->format('ym')),
+            creationChargeEnabled: @js($creationPricing->enabled),
+            creationChargePercentage: @js($creationPricing->percentage),
             taxEnabled: @js($taxEnabled),
             taxRatePercentage: @js($taxRatePercentage),
             currency: @js(\App\Models\AppSetting::currency()),
@@ -94,8 +96,8 @@
                 'price' => $wallets->format($bundle->monthly_price),
                 'monthly_price' => $bundle->monthly_price,
                 'stopped_monthly_price' => (int) round(app(\App\Services\BillingService::class)->persistentHourly(new \App\Models\VirtualMachine(['vm_bundle_id' => $bundle->id, 'cpu_cores' => $bundle->cpu_cores, 'ram_gb' => $bundle->ram_gb, 'disk_gb' => $bundle->disk_gb, 'ip_count' => $bundle->ip_count, 'tax_exempt' => true])) * \App\Models\ResourceRate::hoursPerMonth()),
-                'minimum_create_balance' => max((int) ceil($bundle->monthly_price / 2), \App\Models\AppSetting::vmCreationChargeAmount((int) $bundle->monthly_price)),
-                'minimum_create_balance_label' => $wallets->format(max((int) ceil($bundle->monthly_price / 2), \App\Models\AppSetting::vmCreationChargeAmount((int) $bundle->monthly_price))),
+                'minimum_create_balance' => $creationPricing->minimumBalance((int) $bundle->monthly_price),
+                'minimum_create_balance_label' => $wallets->format($creationPricing->minimumBalance((int) $bundle->monthly_price)),
                 'description' => $bundle->description ?: '',
             ])->values()),
             images: @js($cloudImages->map(fn ($image) => [
@@ -619,8 +621,8 @@
                     price: new Intl.NumberFormat('fa-IR').format(Number(mapping.monthly_price_irr)) + ' IRR',
                     monthly_price: Number(mapping.monthly_price_irr),
                     stopped_monthly_price: Number(mapping.stopped_monthly_price ?? mapping.monthly_price_irr),
-                    minimum_create_balance: Math.max(Math.ceil(Number(mapping.monthly_price_irr) / 2), Number(bundle.minimum_create_balance || 0)),
-                    minimum_create_balance_label: new Intl.NumberFormat('fa-IR').format(Math.max(Math.ceil(Number(mapping.monthly_price_irr) / 2), Number(bundle.minimum_create_balance || 0))) + ' IRR',
+                    minimum_create_balance: Math.max(Math.ceil(Number(mapping.monthly_price_irr) / 2), config.creationChargeEnabled ? Math.round(Number(mapping.monthly_price_irr) * config.creationChargePercentage / 100) : 0),
+                    minimum_create_balance_label: new Intl.NumberFormat('fa-IR').format(Math.max(Math.ceil(Number(mapping.monthly_price_irr) / 2), config.creationChargeEnabled ? Math.round(Number(mapping.monthly_price_irr) * config.creationChargePercentage / 100) : 0)) + ' IRR',
                 };
             },
             applyBundle() {

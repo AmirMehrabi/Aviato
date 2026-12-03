@@ -22,6 +22,7 @@ use App\Models\VmBundle;
 use App\Models\VmBundleLocationMapping;
 use App\Services\BillingService;
 use App\Services\CloudVmProvisioningService;
+use App\Services\CustomerBillingSettings;
 use App\Services\CustomerVmQuotaService;
 use App\Services\HetznerCloudService;
 use App\Services\IpPoolService;
@@ -33,6 +34,7 @@ use App\Services\UsageBillingService;
 use App\Services\VirtualMachineDeletionService;
 use App\Services\VmActivityRecorder;
 use App\Services\VmActivityTimeline;
+use App\Services\VmCreationPricing;
 use App\Services\VmOperationService;
 use App\Services\VmUpgradeService;
 use App\Services\WalletService;
@@ -55,6 +57,7 @@ class ServerController extends Controller
 {
     public function __construct(
         private readonly WalletService $wallets,
+        private readonly CustomerBillingSettings $customerBilling,
         private readonly BillingService $billing,
         private readonly ProjectAccessService $projects,
         private readonly UsageBillingService $usageBilling,
@@ -304,6 +307,7 @@ class ServerController extends Controller
             'ipAvailability' => $ipAvailability,
             'osFamilies' => $this->osFamilies($cloudImages),
             'invoiceCount' => $customer->invoices()->count(),
+            'creationPricing' => $this->customerBilling->resolve($activeProject->owner),
             'taxEnabled' => AppSetting::taxEnabled(),
             'taxRatePercentage' => AppSetting::taxRatePercentage(),
         ]);
@@ -367,7 +371,9 @@ class ServerController extends Controller
 
         $bundle = VmBundle::query()->find((int) ($data['vm_bundle_id'] ?? 0));
         $effectiveMonthlyPrice = $bundle ? $this->effectiveMonthlyPrice($bundle, $location) : 0;
-        $minimumCreateBalance = $bundle ? $this->minimumCreateBalance($bundle, $effectiveMonthlyPrice) : 0;
+        $creationPricing = $this->customerBilling->resolve($activeProject->owner);
+        $creationCharge = $bundle ? $creationPricing->amount($effectiveMonthlyPrice) : 0;
+        $minimumCreateBalance = $bundle ? $creationPricing->minimumBalance($effectiveMonthlyPrice) : 0;
 
         if (! $quota['can_create']) {
             return back()
@@ -405,12 +411,12 @@ class ServerController extends Controller
 
         try {
             $result = $this->cloudProvisioning->create($customer, $data, project: $activeProject);
-            $creationCharge = $bundle ? AppSetting::vmCreationChargeAmount($effectiveMonthlyPrice) : 0;
 
             if ($creationCharge > 0) {
                 $this->wallets->charge($activeProject->owner, $creationCharge, 'هزینه اولیه ساخت ماشین مجازی '.$result['vm']->display_name, $result['vm'], [
                     'category' => 'vm_creation_fee',
-                    'percentage' => AppSetting::vmCreationChargePercentage(),
+                    'percentage' => $creationPricing->percentage,
+                    'settings_sources' => $creationPricing->sources(),
                     'monthly_price' => $effectiveMonthlyPrice,
                     'provider' => $location->provider,
                 ]);
@@ -717,7 +723,8 @@ class ServerController extends Controller
         }
 
         $billingCustomer = $server->project?->owner ?? $server->customer;
-        $rebuildFee = $this->rebuildFee($server);
+        $creationPricing = $this->customerBilling->resolve($billingCustomer);
+        $rebuildFee = $this->rebuildFee($server, $creationPricing);
 
         if ($billingCustomer && $rebuildFee > 0) {
             $wallet = $this->wallets->walletFor($billingCustomer);
@@ -763,7 +770,8 @@ class ServerController extends Controller
         if ($billingCustomer && $rebuildFee > 0) {
             $this->wallets->charge($billingCustomer, $rebuildFee, 'هزینه بازسازی ماشین مجازی '.$server->name, $server, [
                 'category' => 'vm_rebuild_fee',
-                'creation_charge_percentage' => AppSetting::vmCreationChargePercentage(),
+                'creation_charge_percentage' => $creationPricing->percentage,
+                'settings_sources' => $creationPricing->sources(),
                 'rebuild_multiplier_percentage' => app(WorkspaceProtectionSettings::class)->value($server->project, 'vm_rebuild_fee_multiplier_percentage'),
                 'monthly_price' => $this->billing->monthlyBeforeTax($server),
             ], allowNegative: false);
@@ -1025,16 +1033,6 @@ class ServerController extends Controller
             ->all();
     }
 
-    private function minimumCreateBalance(VmBundle $bundle, ?int $monthlyPrice = null): int
-    {
-        $monthlyPrice ??= (int) $bundle->monthly_price;
-
-        return max(
-            (int) ceil($monthlyPrice / 2),
-            AppSetting::vmCreationChargeAmount($monthlyPrice),
-        );
-    }
-
     private function effectiveMonthlyPrice(VmBundle $bundle, InfrastructureLocation $location): int
     {
         if ($location->isProxmox()) {
@@ -1140,11 +1138,13 @@ class ServerController extends Controller
             ->exists();
     }
 
-    private function rebuildFee(VirtualMachine $server): int
+    private function rebuildFee(VirtualMachine $server, ?VmCreationPricing $creationPricing = null): int
     {
         $monthlyPrice = $this->billing->monthlyBeforeTax($server);
 
-        return $monthlyPrice > 0 ? app(WorkspaceProtectionSettings::class)->rebuildFee($server->project, $monthlyPrice) : 0;
+        $creationPricing ??= $this->customerBilling->resolve($server->project?->owner ?? $server->customer);
+
+        return $monthlyPrice > 0 ? app(WorkspaceProtectionSettings::class)->rebuildFee($server->project, $monthlyPrice, $creationPricing) : 0;
     }
 
     private function statusLabel(?string $status): string

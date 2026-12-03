@@ -33,7 +33,7 @@ class AuditAdminMutation
                 $response->getStatusCode() < 400 ? 'success' : ($response->getStatusCode() === 403 ? 'denied' : 'failed'),
                 $response->getStatusCode(),
                 ['input' => $request->except(['_token', '_method'])],
-                $target instanceof Model ? $this->audit->modelChanges($target, $before) : [],
+                array_merge($target instanceof Model ? $this->audit->modelChanges($target, $before) : [], $request->attributes->get('admin_audit_changes', [])),
             );
 
             return $response;

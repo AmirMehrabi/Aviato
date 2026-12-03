@@ -122,6 +122,7 @@ class AdminAccess
             $special = match ($name) {
                 'admin.customers.wallet-transactions.store', 'admin.customers.wallet-lock.update',
                 'admin.customers.auto-suspension.update' => [AdminAbility::BillingRead, AdminAbility::WalletManage],
+                'admin.customers.billing-settings.update' => [AdminAbility::BillingRead, AdminAbility::BillingManage],
                 'admin.customers.destroy' => [AdminAbility::CustomersDelete],
                 'admin.customers.impersonate' => [AdminAbility::CustomersImpersonate],
                 'admin.customers.suspend', 'admin.customers.activate' => [AdminAbility::CustomersSuspend],

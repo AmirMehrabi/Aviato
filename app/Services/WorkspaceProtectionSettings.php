@@ -29,9 +29,11 @@ class WorkspaceProtectionSettings
         return isset($project?->protection_overrides[$key]);
     }
 
-    public function rebuildFee(?Project $project, int $monthlyPrice): int
+    public function rebuildFee(?Project $project, int $monthlyPrice, ?VmCreationPricing $creationPricing = null): int
     {
-        return (int) round(AppSetting::vmCreationChargeAmount($monthlyPrice)
+        $creationPricing ??= app(CustomerBillingSettings::class)->resolve($project?->owner);
+
+        return (int) round($creationPricing->amount($monthlyPrice)
             * $this->value($project, 'vm_rebuild_fee_multiplier_percentage') / 100);
     }
 }

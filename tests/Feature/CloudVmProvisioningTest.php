@@ -24,6 +24,7 @@ use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\FundsCustomerWallet;
 use Tests\TestCase;
 
@@ -1173,7 +1174,17 @@ class CloudVmProvisioningTest extends TestCase
         Bus::assertDispatched(RebuildCloudVirtualMachine::class);
     }
 
-    public function test_customer_rebuild_charges_configured_rebuild_fee(): void
+    public static function rebuildCreationOverrides(): array
+    {
+        return [
+            'inherited' => [null, 50000],
+            'free' => [0, 0],
+            'custom' => [20, 100000],
+        ];
+    }
+
+    #[DataProvider('rebuildCreationOverrides')]
+    public function test_customer_rebuild_charges_configured_rebuild_fee(?int $percentage, int $expectedCharge): void
     {
         Bus::fake();
 
@@ -1182,6 +1193,9 @@ class CloudVmProvisioningTest extends TestCase
         AppSetting::setValue(AppSetting::VM_REBUILD_FEE_MULTIPLIER_PERCENTAGE, 50, 'float', 'billing');
 
         $customer = Customer::factory()->create();
+        if ($percentage !== null) {
+            $customer->billingSetting()->create(['vm_creation_charge_percentage' => $percentage]);
+        }
         $customer->wallet()->update(['balance' => 500000]);
         [$image, $bundle] = $this->catalog();
         $bundle->update(['monthly_price' => 1000000]);
@@ -1211,15 +1225,19 @@ class CloudVmProvisioningTest extends TestCase
             'rebuild_confirmation' => 'rebuild-fee',
         ])->assertRedirect($this->customerBaseUrl.'/servers/'.$vm->uuid.'/rebuild');
 
-        $this->assertSame(450000, $customer->wallet()->firstOrFail()->balance);
-        $this->assertDatabaseHas('wallet_transactions', [
-            'customer_id' => $customer->id,
-            'type' => 'charge',
-            'amount' => -50000,
-            'reference_type' => $vm->getMorphClass(),
-            'reference_id' => $vm->id,
-        ]);
-        $this->assertSame('vm_rebuild_fee', $customer->walletTransactions()->firstOrFail()->metadata['category']);
+        $this->assertSame(500000 - $expectedCharge, $customer->wallet()->firstOrFail()->balance);
+        if ($expectedCharge > 0) {
+            $this->assertDatabaseHas('wallet_transactions', [
+                'customer_id' => $customer->id,
+                'type' => 'charge',
+                'amount' => -$expectedCharge,
+                'reference_type' => $vm->getMorphClass(),
+                'reference_id' => $vm->id,
+            ]);
+            $this->assertSame('vm_rebuild_fee', $customer->walletTransactions()->firstOrFail()->metadata['category']);
+        } else {
+            $this->assertSame(0, $customer->walletTransactions()->where('type', 'charge')->count());
+        }
         Bus::assertDispatched(RebuildCloudVirtualMachine::class);
     }
 
@@ -1379,6 +1397,67 @@ class CloudVmProvisioningTest extends TestCase
         $this->assertStringNotContainsString('temporary-windows-secret', $payload);
         $command = json_decode($payload, true)['data']['command'];
         $this->assertStringContainsString('temporary-windows-secret', Crypt::decryptString($command));
+    }
+
+    public static function customerCreationOverrides(): array
+    {
+        return [
+            'portal inherited' => [false, null, null, 800000],
+            'api inherited' => [true, null, null, 800000],
+            'portal free' => [false, null, 0, 0],
+            'api free' => [true, null, 0, 0],
+            'portal custom' => [false, null, 60, 600000],
+            'api custom' => [true, null, 60, 600000],
+            'portal disabled' => [false, false, null, 0],
+            'api disabled' => [true, false, null, 0],
+        ];
+    }
+
+    #[DataProvider('customerCreationOverrides')]
+    public function test_creation_uses_owner_override_for_preview_minimum_balance_and_charge(bool $api, ?bool $enabled, ?int $percentage, int $expectedCharge): void
+    {
+        Bus::fake();
+        AppSetting::setValue(AppSetting::VM_CREATION_CHARGE_ENABLED, true, 'boolean', 'billing');
+        AppSetting::setValue(AppSetting::VM_CREATION_CHARGE_PERCENTAGE, 80, 'float', 'billing');
+        $owner = Customer::factory()->create();
+        $member = Customer::factory()->create();
+        $project = $owner->ensureDefaultProject();
+        $project->members()->create(['customer_id' => $member->id, 'role' => ProjectMember::ROLE_ADMIN]);
+        $owner->billingSetting()->create([
+            'vm_creation_charge_enabled' => $enabled, 'vm_creation_charge_percentage' => $percentage,
+        ]);
+        $member->billingSetting()->create(['vm_creation_charge_percentage' => 10]);
+        $minimumBalance = max(500000, $expectedCharge);
+        $owner->wallet()->update(['balance' => $minimumBalance]);
+        [$image, $bundle] = $this->catalog();
+        $bundle->update(['monthly_price' => 1000000]);
+        $this->actingAs($member, 'customer')->withSession([ProjectAccessService::SESSION_KEY => $project->id]);
+        $this->get($this->customerBaseUrl.'/servers/create')->assertOk()
+            ->assertViewHas('creationPricing', fn ($pricing) => $pricing->amount(1000000) === $expectedCharge
+                && $pricing->minimumBalance(1000000) === $minimumBalance);
+        $payload = ['cloud_image_id' => $image->id, 'vm_bundle_id' => $bundle->id, 'display_name' => 'owner-pricing'];
+        if ($api) {
+            $token = $member->createToken('VM creation', ['vm:create'])->plainTextToken;
+            $this->withToken($token)->postJson('/api/v1/projects/'.$project->uuid.'/virtual-machines', $payload)
+                ->assertCreated();
+        } else {
+            $this->post($this->customerBaseUrl.'/servers', $payload)
+                ->assertRedirect($this->customerBaseUrl.'/servers')->assertSessionHasNoErrors();
+        }
+        $vm = VirtualMachine::query()->firstOrFail();
+        $this->assertSame($project->id, $vm->project_id);
+        $this->assertSame($minimumBalance - $expectedCharge, $owner->wallet()->firstOrFail()->balance);
+        $this->assertSame(10000000, $member->wallet()->firstOrFail()->balance);
+        $transactions = $owner->walletTransactions()->where('type', 'charge')->get();
+        if ($expectedCharge === 0) {
+            $this->assertCount(0, $transactions);
+        } else {
+            $this->assertCount(1, $transactions);
+            $this->assertSame(-$expectedCharge, $transactions->first()->amount);
+            $this->assertEquals($percentage ?? 80, $transactions->first()->metadata['percentage']);
+            $this->assertSame($percentage === null ? 'global' : 'customer', $transactions->first()->metadata['settings_sources']['percentage']);
+        }
+        Bus::assertDispatched(ProvisionCloudVirtualMachine::class);
     }
 
     private function catalog(string $poolEnd = '192.168.10.50'): array

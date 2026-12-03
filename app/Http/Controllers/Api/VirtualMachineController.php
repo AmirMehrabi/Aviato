@@ -16,6 +16,7 @@ use App\Models\VmBundleLocationMapping;
 use App\Models\VmNetworkBillingPeriod;
 use App\Models\VmOperation;
 use App\Services\CloudVmProvisioningService;
+use App\Services\CustomerBillingSettings;
 use App\Services\CustomerVmQuotaService;
 use App\Services\IpPoolService;
 use App\Services\NetworkBillingPolicyService;
@@ -42,6 +43,7 @@ class VirtualMachineController extends Controller
         private readonly VirtualMachineDeletionService $deletions,
         private readonly CustomerVmQuotaService $quota,
         private readonly WalletService $wallets,
+        private readonly CustomerBillingSettings $customerBilling,
         private readonly IpPoolService $ipPools,
     ) {}
 
@@ -157,7 +159,10 @@ class VirtualMachineController extends Controller
         if ($wallet->is_locked) {
             return $this->error($wallet->lock_reason ?: 'The project wallet is locked.', 'wallet_locked', 422);
         }
-        if ($bundle && $wallet->balance < $this->minimumBalance($bundle, $location)) {
+        $price = $bundle ? $this->effectivePrice($bundle, $location) : 0;
+        $creationPricing = $this->customerBilling->resolve($project->owner);
+        $charge = $bundle ? $creationPricing->amount($price) : 0;
+        if ($bundle && $wallet->balance < $creationPricing->minimumBalance($price)) {
             return $this->error('The project wallet does not meet the minimum creation balance.', 'insufficient_balance', 422);
         }
         if ($location->isProxmox() && $this->availableIpCount($image) < 1) {
@@ -170,10 +175,8 @@ class VirtualMachineController extends Controller
         $data['infrastructure_location_id'] = $location->id;
         try {
             $result = $this->provisioning->create($customer, $data, project: $project);
-            $price = $bundle ? $this->effectivePrice($bundle, $location) : 0;
-            $charge = $bundle ? AppSetting::vmCreationChargeAmount($price) : 0;
             if ($charge > 0) {
-                $this->wallets->charge($project->owner, $charge, 'VM creation fee '.$result['vm']->display_name, $result['vm'], ['category' => 'vm_creation_fee', 'monthly_price' => $price, 'provider' => $location->provider]);
+                $this->wallets->charge($project->owner, $charge, 'VM creation fee '.$result['vm']->display_name, $result['vm'], ['category' => 'vm_creation_fee', 'percentage' => $creationPricing->percentage, 'settings_sources' => $creationPricing->sources(), 'monthly_price' => $price, 'provider' => $location->provider]);
             }
             $request->attributes->set('api_generated_password', $result['password']);
 
@@ -355,13 +358,6 @@ class VirtualMachineController extends Controller
         } $mapping = VmBundleLocationMapping::query()->with('hetznerServerType')->where('vm_bundle_id', $bundle->id)->where('infrastructure_location_id', $location->id)->where('is_active', true)->first();
 
         return (int) AppSetting::convertHetznerUsdToIrr((float) ($mapping?->monthly_price_usd ?? 0));
-    }
-
-    private function minimumBalance(VmBundle $bundle, InfrastructureLocation $location): int
-    {
-        $price = $this->effectivePrice($bundle, $location);
-
-        return max((int) ceil($price / 2), AppSetting::vmCreationChargeAmount($price));
     }
 
     /**

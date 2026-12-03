@@ -134,6 +134,7 @@
                 <div class="mt-4">@include('admin.customers.partials.sms')</div>
             </section>
         @endif
+        @include('admin.customers.partials.billing-settings')
         @include('admin.customers.partials.policy')
     @endif
 </div>

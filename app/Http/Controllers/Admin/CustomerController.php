@@ -11,6 +11,7 @@ use App\Models\DnsZone;
 use App\Models\DomainOrder;
 use App\Models\ManagedDomain;
 use App\Services\BillingService;
+use App\Services\CustomerBillingSettings;
 use App\Services\WalletService;
 use App\Support\AdminTableSort;
 use Carbon\Carbon;
@@ -18,6 +19,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class CustomerController extends Controller
@@ -113,6 +115,7 @@ class CustomerController extends Controller
 
         return view('admin.customers.show', [
             'customer' => $customer,
+            'creationPricing' => $canReadBilling ? app(CustomerBillingSettings::class)->resolve($customer) : null,
             'financial' => $canReadBilling ? [
                 'balance' => $wallet->balance,
                 'monthly_spend' => $summary['monthly_spend'],
@@ -187,6 +190,26 @@ class CustomerController extends Controller
         ])->save();
 
         return back()->with('status', (bool) $data['sms_notifications_enabled'] ? 'اعلان پیامکی مشتری فعال شد.' : 'اعلان پیامکی مشتری غیرفعال شد.');
+    }
+
+    public function updateBillingSettings(Request $request, Customer $customer): RedirectResponse
+    {
+        $data = $request->validate([
+            'vm_creation_charge_enabled' => ['present', 'nullable', 'boolean'],
+            'vm_creation_charge_percentage' => ['present', 'nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
+        ]);
+
+        DB::transaction(function () use ($request, $customer, $data): void {
+            Customer::query()->whereKey($customer->id)->lockForUpdate()->firstOrFail();
+            $before = $customer->billingSetting()->first()?->only(array_keys($data));
+            $settings = $customer->billingSetting()->updateOrCreate([], $data);
+            $request->attributes->set('admin_audit_changes', [
+                'billing_settings' => ['before' => $before, 'after' => $settings->only(array_keys($data))],
+            ]);
+        });
+
+        return redirect()->route('admin.customers.show', [$customer, 'tab' => 'settings'])
+            ->with('status', 'تنظیمات مالی مشتری به‌روزرسانی شد.');
     }
 
     public function updateAutoSuspension(Request $request, Customer $customer): RedirectResponse

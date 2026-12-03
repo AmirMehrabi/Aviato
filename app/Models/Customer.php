@@ -45,6 +45,11 @@ class Customer extends Authenticatable
         return $this->isWalletTestCustomer() ? 1000 : AppSetting::walletMinimumTopUpToman();
     }
 
+    public function billingSetting(): HasOne
+    {
+        return $this->hasOne(CustomerBillingSetting::class);
+    }
+
     public function wallet(): HasOne
     {
         return $this->hasOne(Wallet::class);
