@@ -57,6 +57,39 @@ class CommissionCalculationTest extends TestCase
         $this->assertNull($commission);
     }
 
+    public function test_assignment_override_applies_only_to_new_commissions_for_that_customer(): void
+    {
+        $reseller = Customer::factory()->create();
+        $customer = Customer::factory()->create();
+        $otherCustomer = Customer::factory()->create();
+        $resellers = app(ResellerService::class);
+        $resellers->enableReseller($reseller, 15, 'withdrawable');
+        $assignment = $resellers->assignCustomer($reseller, $customer, 'admin');
+        $resellers->assignCustomer($reseller, $otherCustomer, 'referral');
+
+        $settle = fn (Customer $customer, int $daysAgo) => $resellers->calculateCommissionForSettlement(
+            UsageSettlement::create([
+                'customer_id' => $customer->id,
+                'scope_key' => 'customer:'.$customer->id,
+                'service_date' => now()->subDays($daysAgo)->toDateString(),
+                'amount' => 100000,
+            ]),
+        );
+
+        $original = $settle($customer, 2);
+        $assignment->update(['commission_pct_override' => 5]);
+        $custom = $settle($customer, 1);
+        $other = $settle($otherCustomer, 1);
+
+        $this->assertEquals(15, $original->refresh()->commission_pct);
+        $this->assertSame(15000, $original->commission_amount);
+        $this->assertEquals(5, $custom->commission_pct);
+        $this->assertSame(5000, $custom->commission_amount);
+        $this->assertEquals(15, $other->commission_pct);
+        $this->assertSame(15000, $other->commission_amount);
+        $this->assertSame(35000, $reseller->refresh()->reseller_earnings_balance);
+    }
+
     public function test_commission_is_not_calculated_for_zero_settlement(): void
     {
         $reseller = Customer::factory()->create();

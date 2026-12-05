@@ -13,12 +13,14 @@ class ResellerCustomer extends Model
         'customer_id',
         'assigned_via',
         'assigned_by_user_id',
+        'commission_pct_override',
         'unassigned_at',
     ];
 
     protected function casts(): array
     {
         return [
+            'commission_pct_override' => 'decimal:2',
             'unassigned_at' => 'datetime',
         ];
     }

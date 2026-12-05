@@ -429,6 +429,8 @@ Route::domain($adminDomain)->middleware('portal.host:admin')->group(function () 
             Route::patch('/{customer}/suspend', [ResellerController::class, 'suspend'])->name('suspend');
             Route::patch('/{customer}/activate', [ResellerController::class, 'activate'])->name('activate');
             Route::post('/{customer}/assign', [ResellerController::class, 'assignCustomer'])->name('assign');
+            Route::patch('/{customer}/assignments/{assignment}/commission', [ResellerController::class, 'updateCustomerCommission'])
+                ->whereNumber('assignment')->name('customers.commission.update');
             Route::delete('/{customer}/assign/{targetCustomer}', [ResellerController::class, 'unassignCustomer'])->name('unassign');
         });
     });

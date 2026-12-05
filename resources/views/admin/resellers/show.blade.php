@@ -71,7 +71,7 @@
             @csrf @method('PUT')
             <div class="grid gap-4 sm:grid-cols-2">
                 <div>
-                    <label for="commission_pct" class="block text-sm font-bold text-slate-700">درصد کمیسیون</label>
+                    <label for="commission_pct" class="block text-sm font-bold text-slate-700">درصد کمیسیون پیش‌فرض</label>
                     <div class="relative mt-1">
                         <input type="number" name="commission_pct" id="commission_pct" step="0.01" min="0.01" max="100" value="{{ $customer->reseller_commission_pct }}" class="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm focus:border-[#0069FF] focus:bg-white focus:outline-none">
                         <span class="absolute left-4 top-1/2 -translate-y-1/2 text-sm text-slate-400">%</span>
@@ -135,7 +135,7 @@
             @click.outside="open = false"
         >
             @csrf
-            <div class="flex items-end gap-3">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <div class="relative flex-1">
                     <label for="assign_customer_id" class="block text-sm font-bold text-slate-700">مشتری</label>
                     <input type="hidden" name="customer_id" x-model="selectedId">
@@ -168,6 +168,16 @@
                         <p class="mt-2 text-xs font-bold text-red-600">{{ $message }}</p>
                     @enderror
                 </div>
+                <div>
+                    <label for="assign_commission_pct_override" class="block text-sm font-bold text-slate-700">درصد کمیسیون اختصاصی</label>
+                    <input type="number" id="assign_commission_pct_override" name="commission_pct_override" step="0.01" min="0.01" max="100"
+                        value="{{ $errors->has('commission_pct_override') || $errors->has('customer_id') ? old('commission_pct_override') : null }}"
+                        placeholder="پیش‌فرض"
+                        class="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm focus:border-[#0069FF] focus:bg-white focus:outline-none">
+                    @error('commission_pct_override')
+                        <p class="mt-2 text-xs font-bold text-red-600">{{ $message }}</p>
+                    @enderror
+                </div>
                 <button type="submit" :disabled="!selectedId" class="rounded-lg bg-[#0069FF] px-5 py-3 text-sm font-black text-white transition hover:bg-[#0069FF]/90 disabled:cursor-not-allowed disabled:opacity-50">اختصاص</button>
             </div>
         </form>
@@ -191,6 +201,7 @@
                             <th class="px-4 py-2">ایمیل</th>
                             <th class="px-4 py-2">روش اختصاص</th>
                             <th class="px-4 py-2">تاریخ اختصاص</th>
+                            <th class="px-4 py-2">درصد کمیسیون</th>
                             <th class="px-4 py-2">عملیات</th>
                         </tr>
                     </thead>
@@ -214,6 +225,26 @@
                                 </td>
                                 <td class="whitespace-nowrap px-4 py-3 text-slate-500">{{ $assignment->created_at->format('Y/m/d') }}</td>
                                 <td class="whitespace-nowrap px-4 py-3">
+                                    <p class="text-xs font-bold text-slate-600">
+                                        <bdi>{{ $assignment->commission_pct_override ?? $customer->reseller_commission_pct }}%</bdi>
+                                        ({{ $assignment->commission_pct_override === null ? 'پیش‌فرض' : 'اختصاصی' }})
+                                    </p>
+                                    @adminRoute('admin.resellers.customers.commission.update')
+                                        <form method="POST" action="{{ route('admin.resellers.customers.commission.update', [$customer, $assignment]) }}" class="mt-1">
+                                            @csrf @method('PATCH')
+                                            <label class="sr-only" for="commission-{{ $assignment->id }}">درصد کمیسیون اختصاصی {{ $assignment->customer->name }}</label>
+                                            <input id="commission-{{ $assignment->id }}" name="commission_pct_override" type="number" step="0.01" min="0.01" max="100"
+                                                value="{{ $errors->getBag('commission_'.$assignment->id)->any() ? old('commission_pct_override') : $assignment->commission_pct_override }}"
+                                                placeholder="پیش‌فرض"
+                                                class="w-24 rounded-md border border-slate-200 px-2 py-1 text-xs">
+                                            <button type="submit" class="px-2 text-xs font-bold text-[#0069FF] hover:underline">ذخیره</button>
+                                            @error('commission_pct_override', 'commission_'.$assignment->id)
+                                                <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                                            @enderror
+                                        </form>
+                                    @endadminRoute
+                                </td>
+                                <td class="whitespace-nowrap px-4 py-3">
 
 @adminRoute('admin.resellers.unassign')
 <form method="POST" action="{{ route('admin.resellers.unassign', [$customer, $assignment->customer]) }}" class="inline">
@@ -226,7 +257,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="5" class="px-4 py-8 text-center text-sm text-slate-400">هنوز مشتری اختصاص داده نشده است.</td>
+                                <td colspan="6" class="px-4 py-8 text-center text-sm text-slate-400">هنوز مشتری اختصاص داده نشده است.</td>
                             </tr>
                         @endforelse
                     </tbody>

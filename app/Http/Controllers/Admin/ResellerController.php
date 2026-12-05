@@ -16,6 +16,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class ResellerController extends Controller
 {
@@ -164,6 +165,7 @@ class ResellerController extends Controller
             $targetCustomer,
             'admin',
             $request->user('admin'),
+            $request->validated('commission_pct_override'),
         );
 
         return back()->with('status', 'مشتری به فروشنده اختصاص داده شد.');
@@ -209,6 +211,19 @@ class ResellerController extends Controller
         $this->resellers->unassignCustomer($customer, $targetCustomer);
 
         return back()->with('status', 'مشتری از فروشنده جدا شد.');
+    }
+
+    public function updateCustomerCommission(Request $request, Customer $customer, int $assignment): RedirectResponse
+    {
+        $data = $request->validateWithBag('commission_'.$assignment, [
+            'commission_pct_override' => ['present', 'nullable', 'numeric', 'decimal:0,2', 'min:0.01', 'max:100'],
+        ], [], ['commission_pct_override' => 'درصد کمیسیون اختصاصی']);
+
+        DB::transaction(function () use ($customer, $assignment, $data): void {
+            $customer->activeResellerAssignments()->lockForUpdate()->findOrFail($assignment)->update($data);
+        });
+
+        return back()->with('status', 'درصد کمیسیون مشتری ذخیره شد.');
     }
 
     public function withdrawals(): View

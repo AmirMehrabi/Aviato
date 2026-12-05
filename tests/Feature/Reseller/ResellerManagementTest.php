@@ -87,7 +87,7 @@ class ResellerManagementTest extends TestCase
         $this->assertNull($customer->reseller_code);
     }
 
-    public function test_admin_can_assign_customer_to_reseller(): void
+    public function test_admin_can_assign_customer_to_reseller_with_a_commission_override(): void
     {
         $admin = User::factory()->create();
         $reseller = Customer::factory()->create();
@@ -98,12 +98,14 @@ class ResellerManagementTest extends TestCase
 
         $this->post($this->adminBaseUrl.'/resellers/'.$reseller->id.'/assign', [
             'customer_id' => $customer->id,
+            'commission_pct_override' => '5',
         ])->assertRedirect()->assertSessionHasNoErrors();
 
         $this->assertDatabaseHas('reseller_customers', [
             'reseller_id' => $reseller->id,
             'customer_id' => $customer->id,
             'assigned_via' => 'admin',
+            'commission_pct_override' => 5,
             'unassigned_at' => null,
         ]);
     }
@@ -137,6 +139,50 @@ class ResellerManagementTest extends TestCase
             ])
             ->assertJsonMissing(['id' => $alreadyAssigned->id])
             ->assertJsonMissing(['id' => $otherReseller->id]);
+    }
+
+    public function test_admin_can_set_and_clear_an_assignment_commission_override(): void
+    {
+        $admin = User::factory()->create();
+        $reseller = Customer::factory()->create();
+        $customer = Customer::factory()->create();
+        $otherReseller = Customer::factory()->create();
+        $resellers = app(ResellerService::class);
+        $resellers->enableReseller($reseller, 15, 'auto_credit');
+        $resellers->enableReseller($otherReseller, 15, 'auto_credit');
+        $assignment = $resellers->assignCustomer($reseller, $customer, 'admin', $admin);
+        $page = $this->adminBaseUrl.'/resellers/'.$reseller->id;
+        $url = $page.'/assignments/'.$assignment->id.'/commission';
+
+        $this->actingAs($admin, 'admin')
+            ->from($page)
+            ->patch($url, ['commission_pct_override' => '5.001'])
+            ->assertRedirect($page)
+            ->assertSessionHasErrorsIn('commission_'.$assignment->id, 'commission_pct_override');
+        $this->assertNull($assignment->refresh()->commission_pct_override);
+
+        $this->patch($url, ['commission_pct_override' => '5'])
+            ->assertRedirect($page)
+            ->assertSessionHasNoErrors();
+        $this->assertSame('5.00', $assignment->refresh()->commission_pct_override);
+        $this->assertSame('15.00', $reseller->refresh()->reseller_commission_pct);
+        $this->get($page)
+            ->assertOk()
+            ->assertSee('id="commission-'.$assignment->id.'"', false)
+            ->assertSee('5.00%');
+
+        $this->patch($this->adminBaseUrl.'/resellers/'.$otherReseller->id.'/assignments/'.$assignment->id.'/commission', [
+            'commission_pct_override' => '10',
+        ])->assertNotFound();
+        $this->assertSame('5.00', $assignment->refresh()->commission_pct_override);
+
+        $this->patch($url, ['commission_pct_override' => ''])
+            ->assertRedirect($page)
+            ->assertSessionHasNoErrors();
+        $this->assertNull($assignment->refresh()->commission_pct_override);
+
+        $resellers->unassignCustomer($reseller, $customer);
+        $this->patch($url, ['commission_pct_override' => '5'])->assertNotFound();
     }
 
     public function test_admin_reseller_page_contains_customer_search_selector(): void

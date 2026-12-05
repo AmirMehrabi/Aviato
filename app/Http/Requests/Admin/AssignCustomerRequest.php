@@ -23,7 +23,13 @@ class AssignCustomerRequest extends FormRequest
                 Rule::notIn([$reseller?->getKey()]),
                 Rule::exists('customers', 'id')->where('is_reseller', 0),
             ],
+            'commission_pct_override' => ['nullable', 'numeric', 'decimal:0,2', 'min:0.01', 'max:100'],
         ];
+    }
+
+    public function attributes(): array
+    {
+        return ['commission_pct_override' => 'درصد کمیسیون اختصاصی'];
     }
 
     public function messages(): array

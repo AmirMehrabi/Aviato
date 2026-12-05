@@ -8,6 +8,7 @@ use App\Models\ResellerCustomer;
 use App\Models\ResellerWithdrawalRequest;
 use App\Models\UsageSettlement;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -23,7 +24,7 @@ class ResellerService
     {
         $assignment = ResellerCustomer::query()
             ->where('customer_id', $settlement->customer_id)
-            ->whereNull('unassigned_at')
+            ->active()
             ->first();
 
         if (! $assignment) {
@@ -32,15 +33,17 @@ class ResellerService
 
         $reseller = Customer::query()->find($assignment->reseller_id);
 
-        if (! $reseller?->isReseller() || $reseller->reseller_commission_pct <= 0) {
+        if (! $reseller?->isReseller()) {
             return null;
         }
 
-        if ($settlement->amount <= 0) {
+        $commissionPct = $assignment->commission_pct_override ?? $reseller->reseller_commission_pct;
+
+        if ($commissionPct <= 0 || $settlement->amount <= 0) {
             return null;
         }
 
-        $commissionAmount = (int) floor($settlement->amount * $reseller->reseller_commission_pct / 100);
+        $commissionAmount = (int) floor($settlement->amount * $commissionPct / 100);
 
         if ($commissionAmount <= 0) {
             return null;
@@ -54,7 +57,7 @@ class ResellerService
             'usage_settlement_id' => $settlement->id,
             'service_date' => $settlement->service_date,
             'settlement_amount' => $settlement->amount,
-            'commission_pct' => $reseller->reseller_commission_pct,
+            'commission_pct' => $commissionPct,
             'commission_amount' => $commissionAmount,
             'payout_method' => $payoutMethod,
             'status' => ResellerCommission::STATUS_PENDING,
@@ -165,19 +168,25 @@ class ResellerService
 
     // --- Customer Assignment ---
 
-    public function assignCustomer(Customer $reseller, Customer $customer, string $via, ?User $admin = null): ResellerCustomer
-    {
-        ResellerCustomer::query()
-            ->where('customer_id', $customer->id)
-            ->whereNull('unassigned_at')
-            ->update(['unassigned_at' => now()]);
+    public function assignCustomer(
+        Customer $reseller,
+        Customer $customer,
+        string $via,
+        ?User $admin = null,
+        ?string $commissionPctOverride = null,
+    ): ResellerCustomer {
+        return DB::transaction(function () use ($reseller, $customer, $via, $admin, $commissionPctOverride): ResellerCustomer {
+            Customer::query()->lockForUpdate()->findOrFail($customer->id);
 
-        return ResellerCustomer::create([
-            'reseller_id' => $reseller->id,
-            'customer_id' => $customer->id,
-            'assigned_via' => $via,
-            'assigned_by_user_id' => $admin?->id,
-        ]);
+            $customer->assignedToReseller()->active()->update(['unassigned_at' => now()]);
+
+            return $customer->assignedToReseller()->create([
+                'reseller_id' => $reseller->id,
+                'assigned_via' => $via,
+                'assigned_by_user_id' => $admin?->id,
+                'commission_pct_override' => $commissionPctOverride,
+            ]);
+        });
     }
 
     public function unassignCustomer(Customer $reseller, Customer $customer): void
