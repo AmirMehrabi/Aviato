@@ -225,6 +225,43 @@ class ProxmoxService
         });
     }
 
+    public function stopQemuConsoleSession(ProxmoxServer $server, int $vmid, string $upid): void
+    {
+        if (! preg_match('/^UPID:([\w.-]+):[^:]+:[^:]+:[^:]+:vncproxy:'.$vmid.':[^:]+:$/D', $upid, $parts)) {
+            throw new RuntimeException('Unexpected Proxmox console worker ID.');
+        }
+
+        // Use the worker's node and the same API gateway that issued its ticket.
+        $path = '/nodes/'.$parts[1].'/tasks/'.rawurlencode($upid);
+        $request = fn () => $this->request($server)->connectTimeout(3)->timeout(4);
+        $stopped = function () use ($request, $path): bool {
+            $response = $request()->get($path.'/status');
+
+            if ($response->status() === 400 && $response->json('errors.upid') === 'no such task') {
+                return true;
+            }
+
+            return $response->throw()->json('data.status') === 'stopped';
+        };
+
+        if ($stopped()) {
+            return;
+        }
+
+        $stop = $request()->delete($path);
+
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            if ($stopped()) {
+                return;
+            }
+
+            $stop->throw();
+            usleep(200_000);
+        }
+
+        throw new RuntimeException('The previous Proxmox console worker is still running.');
+    }
+
     /**
      * @return array<string, mixed>
      */

@@ -86,6 +86,30 @@ test('old transport events cannot disconnect a new transport; manual disconnect 
     assert.equal(state.retryIn, 0);
 });
 
+test('a replaced console stops reconnecting and uses its previous reference to check ownership', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const state = component(t);
+    globalThis.fetch = async () => session();
+    await state.connect();
+
+    let payload;
+    globalThis.fetch = async (url, options) => {
+        payload = JSON.parse(options.body);
+        return { ok: false, status: 409, json: async () => ({ code: 'replaced', retryable: false, message: 'Console opened in another session.' }) };
+    };
+    FakeRFB.clients[0].dispatchEvent(new Event('disconnect'));
+    t.mock.timers.tick(1000);
+    t.mock.timers.tick(1000);
+    t.mock.timers.tick(1000);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(payload, { automatic: true, previous_reference: 'reference' });
+    assert.equal(state.errorCode, 'replaced');
+    assert.equal(state.error, 'Console opened in another session.');
+    assert.equal(state.retryIn, 0);
+    assert.equal(FakeRFB.clients.length, 1);
+});
+
 test('view-only mode releases sticky modifiers and blocks keyboard and clipboard sends', async (t) => {
     const state = component(t);
     globalThis.fetch = async () => session();

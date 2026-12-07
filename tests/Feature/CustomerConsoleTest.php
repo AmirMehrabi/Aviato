@@ -58,6 +58,7 @@ class CustomerConsoleTest extends TestCase
         $vm = $this->readyVm($customer);
 
         $this->mock(ProxmoxService::class, function ($mock): void {
+            $mock->shouldReceive('vmEffectiveConfig')->once()->andReturn(['vga' => 'std']);
             $mock->shouldReceive('qemuConsoleSession')
                 ->once()
                 ->andReturn([
@@ -92,11 +93,69 @@ class CustomerConsoleTest extends TestCase
             ->assertJsonPath('code', 'not_configured')->assertJsonPath('retryable', false);
     }
 
+    public function test_new_serial_console_replaces_previous_worker_and_blocks_its_automatic_reconnect(): void
+    {
+        $customer = Customer::factory()->create();
+        $vm = $this->readyVm($customer);
+        $worker = 'UPID:worker-node:00000001:00000002:00000003:vncproxy:101:root@pam:';
+
+        $this->mock(ProxmoxService::class, function ($mock) use ($vm, $worker): void {
+            $mock->shouldReceive('vmEffectiveConfig')->times(4)->andReturn(['vga' => 'type=serial0']);
+            $mock->shouldReceive('qemuConsoleSession')->once()->ordered()->andReturn([
+                'port' => 5901,
+                'ticket' => 'first',
+                'raw' => ['upid' => $worker],
+            ]);
+            $mock->shouldReceive('stopQemuConsoleSession')->once()->ordered()
+                ->withArgs(fn (ProxmoxServer $server, int $vmid, string $upid) => $server->is($vm->proxmoxServer) && $vmid === 101 && $upid === $worker);
+            $mock->shouldReceive('qemuConsoleSession')->once()->ordered()->andReturn([
+                'port' => 5902,
+                'ticket' => 'second',
+                'raw' => ['upid' => str_replace('00000001', '00000004', $worker)],
+            ]);
+        });
+
+        $this->actingAs($customer, 'customer');
+        $url = $this->customerBaseUrl.'/servers/'.$vm->uuid.'/console/session';
+        $previous = $this->postJson($url)->assertOk()->json('reference');
+        $this->postJson($url)->assertOk()->assertJsonPath('password', 'second');
+
+        foreach ([$previous, null] as $reference) {
+            $this->postJson($url, ['automatic' => true, 'previous_reference' => $reference])
+                ->assertConflict()->assertJsonPath('code', 'replaced')->assertJsonPath('retryable', false);
+        }
+    }
+
+    public function test_serial_console_does_not_issue_new_ticket_when_previous_worker_cannot_be_stopped(): void
+    {
+        $customer = Customer::factory()->create();
+        $vm = $this->readyVm($customer);
+        $worker = 'UPID:worker-node:00000001:00000002:00000003:vncproxy:101:root@pam:';
+
+        $this->mock(ProxmoxService::class, function ($mock) use ($worker): void {
+            $mock->shouldReceive('vmEffectiveConfig')->twice()->andReturn(['vga' => 'serial0']);
+            $mock->shouldReceive('qemuConsoleSession')->once()->andReturn([
+                'port' => 5901,
+                'ticket' => 'first',
+                'raw' => ['upid' => $worker],
+            ]);
+            $mock->shouldReceive('stopQemuConsoleSession')->once()->andThrow(new \RuntimeException('Worker is still running'));
+        });
+
+        $this->actingAs($customer, 'customer');
+        $url = $this->customerBaseUrl.'/servers/'.$vm->uuid.'/console/session';
+        $reference = $this->postJson($url)->assertOk()->json('reference');
+
+        $this->postJson($url, ['automatic' => true, 'previous_reference' => $reference])
+            ->assertUnprocessable()->assertJsonPath('code', 'upstream')->assertJsonPath('retryable', true);
+    }
+
     public function test_session_requests_are_recorded_without_console_secrets_and_prefill_support(): void
     {
         $customer = Customer::factory()->create();
         $vm = $this->readyVm($customer);
         $this->mock(ProxmoxService::class, function ($mock): void {
+            $mock->shouldReceive('vmEffectiveConfig')->once()->andReturn(['vga' => 'std']);
             $mock->shouldReceive('qemuConsoleSession')->once()->andReturn(['port' => 5901, 'ticket' => 'private-console-ticket']);
         });
         $this->actingAs($customer, 'customer');
@@ -118,6 +177,7 @@ class CustomerConsoleTest extends TestCase
         $customer = Customer::factory()->create();
         $vm = $this->readyVm($customer);
         $this->mock(ProxmoxService::class, function ($mock): void {
+            $mock->shouldReceive('vmEffectiveConfig')->once()->andReturn(['vga' => 'std']);
             $mock->shouldReceive('qemuConsoleSession')->once()->andThrow(new \RuntimeException('secret-api-token'));
         });
         $this->actingAs($customer, 'customer');

@@ -87,6 +87,7 @@ class AdminVirtualMachineActionsTest extends TestCase
         $vm = $this->readyVm(Customer::factory()->create());
 
         $this->mock(ProxmoxService::class, function ($mock): void {
+            $mock->shouldReceive('vmEffectiveConfig')->once()->andReturn(['vga' => 'std']);
             $mock->shouldReceive('qemuConsoleSession')
                 ->once()
                 ->andReturn([
@@ -109,6 +110,7 @@ class AdminVirtualMachineActionsTest extends TestCase
         $admin = User::factory()->create();
         $vm = $this->readyVm(Customer::factory()->create());
         $this->mock(ProxmoxService::class, function ($mock): void {
+            $mock->shouldReceive('vmEffectiveConfig')->once()->andReturn(['vga' => 'std']);
             $mock->shouldReceive('qemuConsoleSession')->once()->andReturn(['port' => 5901, 'ticket' => 'private-admin-ticket']);
         });
         $this->actingAs($admin, 'admin');
@@ -136,6 +138,7 @@ class AdminVirtualMachineActionsTest extends TestCase
         $admin = User::factory()->create();
         $vm = $this->readyVm(Customer::factory()->create());
         $this->mock(ProxmoxService::class, function ($mock): void {
+            $mock->shouldReceive('vmEffectiveConfig')->once()->andReturn(['vga' => 'std']);
             $mock->shouldReceive('qemuConsoleSession')->once()->andThrow(new \RuntimeException('private-provider-secret'));
         });
         $this->actingAs($admin, 'admin')->postJson($this->adminBaseUrl.'/virtual-machines/'.$vm->uuid.'/console/session')
