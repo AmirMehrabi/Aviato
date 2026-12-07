@@ -18,6 +18,7 @@ class VirtualMachineConsoleController extends Controller
         return view('admin.virtual-machines.console', [
             'vm' => $virtualMachine->loadMissing(['customer', 'project.owner', 'proxmoxServer']),
             'consoleSessionUrl' => route('admin.virtual-machines.console.session', $virtualMachine, false),
+            'consoleTabToken' => $this->console->tabToken($virtualMachine),
             'powerActions' => $this->console->powerActions($virtualMachine, 'admin', $request->user('admin')->allows('virtual-machines.power')),
             'consoleHistory' => $virtualMachine->activities()->where('event', 'console.session')->latest('id')->limit(20)->get(),
         ]);

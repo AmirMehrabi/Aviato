@@ -3,7 +3,7 @@
     $powerStatus = ['running' => 'روشن', 'stopped' => 'خاموش', 'suspended' => 'تعلیق', 'deleting' => 'در حال حذف', 'deleted' => 'حذف شده'][$machine->status] ?? 'نامشخص';
     $detailsUrl = $adminConsole ? route('admin.virtual-machines.show', $machine) : route('customer.servers.show', $machine, false);
 @endphp
-<section x-data="customerVmConsole({ sessionUrl: @js($consoleSessionUrl), csrf: @js(csrf_token()), name: @js($machine->display_name), machineId: @js($machine->id), supportUrl: @js($adminConsole ? null : route('customer.tickets.create', [], false)) })"
+<section x-data="customerVmConsole({ sessionUrl: @js($consoleSessionUrl), tabToken: @js($consoleTabToken), csrf: @js(csrf_token()), name: @js($machine->display_name), machineId: @js($machine->id), supportUrl: @js($adminConsole ? null : route('customer.tickets.create', [], false)) })"
     x-ref="workspace" @pagehide.window="disconnect()" @blur.window="releaseKeys(); focused = false"
     :class="{ 'vm-console-expanded': expanded }" class="vm-console space-y-4" aria-label="کنسول ماشین مجازی">
     <style>
@@ -48,7 +48,7 @@
                 <span x-text="statusText"></span>
             </div>
             <div class="flex flex-wrap gap-2">
-                <button type="button" @click="reconnect()" :disabled="loading" class="console-button">اتصال مجدد</button>
+                <button type="button" @click="reconnect()" :disabled="loading || reconnectBlocked" class="console-button">اتصال مجدد</button>
                 <button type="button" @click="disconnect()" :disabled="!connected && !loading && !retryIn" class="console-button">قطع اتصال</button>
                 <label class="console-button"><span>نمایش</span><select x-model="display" @change="applyDisplay()" class="max-w-32 bg-transparent text-xs" aria-label="اندازه نمایشگر"><option value="fit">متناسب با پنجره</option><option value="actual">اندازه واقعی</option></select></label>
                 <label class="console-button"><input type="checkbox" x-model="viewOnly" @change="setViewOnly()"> فقط مشاهده</label>
@@ -103,9 +103,9 @@
                     <p class="text-xs leading-6 text-slate-300">قطع اتصال کنسول، ماشین مجازی را خاموش نمی‌کند.</p>
                     <p x-show="retryIn" class="text-sm" aria-live="polite">تلاش مجدد تا <span x-text="retryIn"></span> ثانیه دیگر (<span x-text="retryCount"></span> از ۳)</p>
                     <div class="flex flex-wrap justify-center gap-2">
-                        <button x-show="!loading" type="button" @click="reconnect()" class="console-button">اتصال مجدد</button>
+                        <button x-show="!loading && !reconnectBlocked" type="button" @click="reconnect()" class="console-button">اتصال مجدد</button>
                         <button x-show="retryIn" type="button" @click="cancelRetry()" class="console-button">توقف تلاش خودکار</button>
-                        <button x-show="errorCode === 'portal_session'" type="button" @click="window.location.reload()" class="console-button">تازه کردن صفحه</button>
+                        <button x-show="errorCode === 'portal_session' || errorCode === 'refresh_required'" type="button" @click="window.location.reload()" class="console-button">تازه کردن صفحه</button>
                     </div>
                     <p x-show="reference" class="break-all text-xs text-slate-400">کد پیگیری: <span x-text="reference" dir="ltr"></span></p>
                 </div>

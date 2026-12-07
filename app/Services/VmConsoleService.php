@@ -4,9 +4,11 @@ namespace App\Services;
 
 use App\Models\Customer;
 use App\Models\VirtualMachine;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
@@ -14,6 +16,11 @@ use Throwable;
 class VmConsoleService
 {
     public function __construct(private readonly ProxmoxService $proxmox, private readonly VmActivityRecorder $activities) {}
+
+    public function tabToken(VirtualMachine $vm): string
+    {
+        return Crypt::encryptString($vm->uuid.':'.Str::ulid());
+    }
 
     public function session(Request $request, VirtualMachine $vm, string $portal): JsonResponse
     {
@@ -30,8 +37,8 @@ class VmConsoleService
 
         try {
             if ($code === null) {
-                $console = $this->openConsole($request, $vm, $reference);
-                $code = $console === null ? 'replaced' : null;
+                $console = $this->openConsole($request, $vm);
+                $code = $console['error_code'] ?? null;
             }
 
             if ($code === null) {
@@ -56,16 +63,18 @@ class VmConsoleService
         $this->activities->record($vm, 'console.session', 'failed', 'ایجاد نشست کنسول ناموفق بود', actor: $actor instanceof Customer ? $actor : null, metadata: [...$metadata, 'code' => $code]);
 
         return response()->json([
-            'message' => $code === 'replaced'
-                ? 'کنسول در نشست دیگری باز شده است.'
-                : 'نشست کنسول ایجاد نشد. لطفاً دوباره تلاش کنید یا با پشتیبانی تماس بگیرید.',
+            'message' => match ($code) {
+                'replaced' => 'کنسول در زبانه جدیدتری باز شده است.',
+                'refresh_required' => 'برای اتصال به کنسول، صفحه را تازه کنید.',
+                default => 'نشست کنسول ایجاد نشد. لطفاً دوباره تلاش کنید یا با پشتیبانی تماس بگیرید.',
+            },
             'code' => $code,
             'retryable' => $code === 'upstream',
             'reference' => $reference,
-        ], $code === 'replaced' ? 409 : 422)->header('Cache-Control', 'no-store, private');
+        ], in_array($code, ['replaced', 'refresh_required'], true) ? 409 : 422)->header('Cache-Control', 'no-store, private');
     }
 
-    private function openConsole(Request $request, VirtualMachine $vm, string $reference): ?array
+    private function openConsole(Request $request, VirtualMachine $vm): array
     {
         $server = $vm->proxmoxServer;
         $node = (string) $vm->node;
@@ -75,17 +84,29 @@ class VmConsoleService
             return $this->proxmox->qemuConsoleSession($server, $node, $vmid);
         }
 
+        $token = $request->input('tab_token');
+        $attempt = $request->input('attempt');
+        $tab = $this->tabFromToken($vm, $token);
+        if ($tab === null || ! is_int($attempt) || $attempt < 1) {
+            return ['error_code' => 'refresh_required'];
+        }
+
         $key = 'vm-console:'.$vm->uuid;
 
-        return Cache::lock($key.':lock', 120)->block(5, function () use ($key, $request, $reference, $server, $node, $vmid): ?array {
-            $previous = Cache::get($key);
-
-            if ($request->input('automatic') === true && ($previous['reference'] ?? null) !== $request->input('previous_reference')) {
-                return null;
+        return Cache::lock($key.':lock', 120)->block(5, function () use ($key, $tab, $attempt, $server, $node, $vmid): array {
+            $previous = Cache::get($key, []);
+            $previousTab = $previous['tab'] ?? '';
+            if (strcmp($tab, $previousTab) < 0 || ($tab === $previousTab && $attempt <= $previous['attempt'])) {
+                return ['error_code' => 'replaced'];
             }
 
-            if ($previous !== null) {
-                $this->proxmox->stopQemuConsoleSession($server, $vmid, $previous['worker']);
+            $session = ['tab' => $tab, 'attempt' => $attempt, 'worker' => $previous['worker'] ?? null];
+            if (! Cache::forever($key, $session)) {
+                throw new RuntimeException('The serial console session could not be tracked.');
+            }
+
+            if ($session['worker'] !== null) {
+                $this->proxmox->stopQemuConsoleSession($server, $vmid, $session['worker']);
             }
 
             $console = $this->proxmox->qemuConsoleSession($server, $node, $vmid);
@@ -95,7 +116,8 @@ class VmConsoleService
                 throw new RuntimeException('Proxmox did not return the serial console worker ID.');
             }
 
-            if (! Cache::forever($key, ['reference' => $reference, 'worker' => $worker])) {
+            $session['worker'] = $worker;
+            if (! Cache::forever($key, $session)) {
                 $this->proxmox->stopQemuConsoleSession($server, $vmid, $worker);
 
                 throw new RuntimeException('The serial console session could not be tracked.');
@@ -103,6 +125,21 @@ class VmConsoleService
 
             return $console;
         });
+    }
+
+    private function tabFromToken(VirtualMachine $vm, mixed $token): ?string
+    {
+        if (! is_string($token) || strlen($token) > 1024) {
+            return null;
+        }
+
+        try {
+            [$uuid, $tab] = array_pad(explode(':', Crypt::decryptString($token), 2), 2, null);
+        } catch (DecryptException) {
+            return null;
+        }
+
+        return $uuid === $vm->uuid && $tab !== null && Str::isUlid($tab) ? $tab : null;
     }
 
     public function powerActions(VirtualMachine $vm, string $portal, bool $allowed): array

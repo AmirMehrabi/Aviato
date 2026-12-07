@@ -11,7 +11,6 @@ export function vmConsole(config) {
     let deadline = null;
     let retryTimer = null;
     let generation = 0;
-    let sessionReference = null;
     let savedOverflow = '';
     let focusListener, fullscreenListener, escapeListener;
     return {
@@ -22,6 +21,7 @@ export function vmConsole(config) {
         held: { Control: false, Alt: false, Shift: false }, pendingPower: null,
         functionKeys: Array.from({ length: 12 }, (_, index) => index + 1),
         get statusText() { return this.connected ? 'متصل' : this.loading ? this.stage : this.error ? 'اتصال ناموفق' : 'قطع اتصال'; },
+        get reconnectBlocked() { return ['replaced', 'refresh_required'].includes(this.errorCode); },
         init() {
             focusListener = () => {
                 this.focused = this.connected && this.$refs.screen.contains(document.activeElement);
@@ -57,7 +57,8 @@ export function vmConsole(config) {
             this.connected = false;
             this.focused = false;
         },
-        async connect(automatic = false) {
+        async connect() {
+            if (this.reconnectBlocked) return;
             this.clearTimers();
             this.closeTransport();
             const attempt = generation;
@@ -76,7 +77,7 @@ export function vmConsole(config) {
                 const response = await fetch(config.sessionUrl, {
                     method: 'POST', signal: controller.signal, credentials: 'same-origin',
                     headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': config.csrf, 'X-Requested-With': 'XMLHttpRequest' },
-                    body: JSON.stringify(automatic ? { automatic, previous_reference: sessionReference } : {}),
+                    body: JSON.stringify({ tab_token: config.tabToken, attempt }),
                 });
                 if (attempt !== generation) return;
                 const session = await response.json().catch(() => ({}));
@@ -94,7 +95,6 @@ export function vmConsole(config) {
                 url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
                 const client = new RFB(this.$refs.screen, url.href, { shared: true, credentials: { password: session.password || '' } });
                 rfb = client;
-                sessionReference = session.reference || null;
                 client.viewOnly = this.viewOnly;
                 client.resizeSession = true;
                 this.applyDisplay();
@@ -136,7 +136,7 @@ export function vmConsole(config) {
             if (!retryable || this.retryCount >= 3) return;
             this.retryIn = 3 * (2 ** this.retryCount++);
             retryTimer = setInterval(() => {
-                if (--this.retryIn <= 0) { this.clearTimers(); this.connect(true); }
+                if (--this.retryIn <= 0) { this.clearTimers(); this.connect(); }
             }, 1000);
         },
         reconnect() { this.retryCount = 0; this.connect(); },

@@ -34,6 +34,7 @@ class ServerConsoleController extends Controller
             'projects' => $this->projects->projectsFor($customer),
             'server' => $server->loadMissing('proxmoxServer'),
             'consoleSessionUrl' => route('customer.servers.console.session', $server, false),
+            'consoleTabToken' => $this->console->tabToken($server),
             'powerActions' => $this->console->powerActions($server, 'customer', $this->projects->canManageVms($server->project, $customer) && ! $customer->isSuspended()),
             'invoiceCount' => $customer->invoices()->count(),
         ]);
