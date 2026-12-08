@@ -82,10 +82,16 @@ class InvoiceService
             ->get();
         $legacyTransactions = WalletTransaction::query()
             ->where('customer_id', $customer->id)
-            ->where('type', WalletTransaction::TYPE_CHARGE)
+            ->whereIn('type', [WalletTransaction::TYPE_CHARGE, WalletTransaction::TYPE_REFUND])
             ->whereBetween('created_at', [$periodStart, $periodEnd])
             ->get()
-            ->filter(fn (WalletTransaction $transaction): bool => $transaction->isUsageCharge())
+            ->filter(fn (WalletTransaction $transaction): bool => $transaction->isUsageCharge()
+                || ($transaction->type === WalletTransaction::TYPE_REFUND
+                    && ($transaction->metadata['category'] ?? null) === 'network_usage'
+                    && ($transaction->metadata['tax_rate'] ?? 0) > 0)
+                || ($transaction->type === WalletTransaction::TYPE_CHARGE
+                    && in_array($transaction->metadata['category'] ?? null, ['vm_creation_fee', 'vm_rebuild_fee'], true)
+                    && ($transaction->metadata['tax_rate'] ?? 0) > 0))
             ->values();
 
         $networkUsage = NetworkUsageBucket::query()
@@ -107,7 +113,8 @@ class InvoiceService
             $lines = $this->withNetworkUsage($this->invoiceLines($accruals, $legacyTransactions), $networkUsage);
             $subtotal = (int) $lines->sum('subtotal');
             $taxAmount = (int) $lines->sum('tax_amount');
-            $taxRate = AppSetting::taxEnabled() ? AppSetting::taxRatePercentage() : 0;
+            $rates = $lines->where('tax_amount', '>', 0)->pluck('tax_rate')->unique()->values();
+            $taxRate = $rates->count() === 1 ? $rates->first() : 0;
             $total = $subtotal;
             $invoice = Invoice::create([
                 'customer_id' => $customer->id,
@@ -181,8 +188,7 @@ class InvoiceService
 
         foreach ($accruals as $accrual) {
             $segments = $accrual->segments ?? [];
-            $split = $accrual->category === UsageAccrual::CATEGORY_VM
-                && collect($segments)->contains(fn ($segment) => isset($segment['snapshot']['pricing']));
+            $split = collect($segments)->contains(fn ($segment) => isset($segment['snapshot']['tax_rate']) || isset($segment['snapshot']['pricing']));
             $parts = $split ? $segments : [null];
             foreach ($parts as $segment) {
                 $snapshot = $segment['snapshot'] ?? $accrual->snapshot ?? [];
@@ -206,6 +212,7 @@ class InvoiceService
                     'segments' => $segment ? [$segment] : $segments,
                     'source_id' => $accrual->id,
                     'source' => 'usage_accrual',
+                    'recorded_tax' => $segment['tax_amount'] ?? null,
                 ]);
             }
         }
@@ -213,6 +220,7 @@ class InvoiceService
         foreach ($legacyTransactions as $transaction) {
             $meta = $transaction->metadata ?? [];
             $category = $meta['category'] ?? UsageAccrual::CATEGORY_VM;
+            $amount = $transaction->type === WalletTransaction::TYPE_REFUND ? -abs($transaction->amount) : abs($transaction->amount);
             $resourceId = $meta['backup_id'] ?? $meta['disk_id'] ?? $meta['vm_id'] ?? 'unknown';
             $resourceType = match ($category) {
                 UsageAccrual::CATEGORY_BACKUP => 'vm_backup',
@@ -232,19 +240,20 @@ class InvoiceService
             );
 
             $entries->push([
-                'key' => implode('|', [$category, $resourceType, $resourceId]),
+                'key' => implode('|', [$category, $resourceType, $resourceId, $meta['tax_rate'] ?? '']),
                 'category' => $category,
                 'virtual_machine_id' => $meta['vm_id'] ?? null,
-                'resource_name' => $meta['vm_name'] ?? 'VM',
+                'resource_name' => $meta['vm_name'] ?? $transaction->description ?? 'VM',
                 'seconds' => (int) round(((float) ($meta['hours'] ?? 0)) * 3600),
-                'amount' => abs($transaction->amount),
+                'amount' => $amount,
                 'period_start' => isset($meta['period_start']) ? CarbonImmutable::parse($meta['period_start']) : $transaction->created_at,
                 'period_end' => isset($meta['period_end']) ? CarbonImmutable::parse($meta['period_end']) : $transaction->created_at,
-                'snapshot' => $snapshot,
+                'snapshot' => $snapshot + (isset($meta['tax_rate']) ? ['tax_rate' => $meta['tax_rate'], 'tax_exempt' => $meta['tax_rate'] <= 0] : []),
+                'recorded_tax' => $meta['tax_amount'] ?? null,
                 'segments' => [[
                     'seconds' => (int) round(((float) ($meta['hours'] ?? 0)) * 3600),
                     'hourly_rate' => (float) ($meta['hourly_rate'] ?? 0),
-                    'amount' => abs($transaction->amount),
+                    'amount' => $amount,
                 ]],
                 'source_id' => $transaction->id,
                 'source' => 'wallet_transaction',
@@ -259,7 +268,10 @@ class InvoiceService
             $taxRate = $taxExempt ? 0 : ($first['snapshot']['tax_rate'] ?? AppSetting::taxRatePercentage());
             $taxMultiplier = 1 + $taxRate / 100;
             $preTaxSubtotal = $taxMultiplier > 1 ? (int) round($subtotal / $taxMultiplier) : $subtotal;
-            $taxAmount = $subtotal - $preTaxSubtotal;
+            $taxAmount = $group->every(fn (array $entry) => $entry['recorded_tax'] !== null)
+                ? (int) $group->sum('recorded_tax')
+                : $subtotal - $preTaxSubtotal;
+            $preTaxSubtotal = $subtotal - $taxAmount;
 
             return [
                 'category' => $first['category'],
@@ -316,6 +328,7 @@ class InvoiceService
                 isset($snapshot['ingress_bytes']) ? number_format($snapshot['ingress_bytes'] / 1073741824, 4) : '—',
                 isset($snapshot['egress_bytes']) ? number_format($snapshot['egress_bytes'] / 1073741824, 4) : '—',
             ),
+            'vm_creation_fee', 'vm_rebuild_fee' => $label,
             default => sprintf(
                 'بازه مصرف: %s تا %s | منابع: %s vCPU / %sGB RAM / %sGB Disk / %s IP',
                 $start,
@@ -333,10 +346,14 @@ class InvoiceService
             'type' => InvoiceItem::TYPE_VM_USAGE,
             'label' => $label,
             'description' => $description,
-            'quantity' => $category === UsageAccrual::CATEGORY_NETWORK ? 1 : round($line['hours'], 4),
-            'unit' => $category === UsageAccrual::CATEGORY_NETWORK ? 'period' : 'hour',
+            'quantity' => in_array($category, [UsageAccrual::CATEGORY_NETWORK, 'vm_creation_fee', 'vm_rebuild_fee'], true) ? 1 : round($line['hours'], 4),
+            'unit' => match ($category) {
+                UsageAccrual::CATEGORY_NETWORK => 'period',
+                'vm_creation_fee', 'vm_rebuild_fee' => 'service',
+                default => 'hour',
+            },
             'unit_price' => $line['unit_price'],
-            'subtotal' => $line['subtotal'],
+            'subtotal' => $line['pre_tax_subtotal'],
             'meta' => [
                 'project_id' => $snapshot['project_id'] ?? null,
                 'project_name' => $snapshot['project_name'] ?? null,
@@ -358,7 +375,7 @@ class InvoiceService
             'invoice_id' => $invoice->id,
             'virtual_machine_id' => null,
             'type' => 'tax',
-            'label' => sprintf('مالیات (%s٪)', number_format($taxRate, 0)),
+            'label' => $taxRate > 0 ? sprintf('مالیات (%s٪)', $taxRate) : 'مالیات',
             'description' => 'مالیات صورتحساب رسمی',
             'quantity' => 1,
             'unit' => 'fixed',

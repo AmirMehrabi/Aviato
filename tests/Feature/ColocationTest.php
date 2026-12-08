@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AppSetting;
+use App\Models\BillingIdentity;
 use App\Models\ColocationPlan;
 use App\Models\ColocationService;
 use App\Models\Customer;
@@ -33,6 +34,27 @@ class ColocationTest extends TestCase
     private Project $project;
 
     private ColocationPlan $plan;
+
+    public function test_effective_corporate_identity_overrides_zero_colocation_tax(): void
+    {
+        AppSetting::setValue(AppSetting::TAX_RATE_PERCENTAGE, 10, 'float', 'billing');
+        $this->plan->update(['tax_rate' => 0]);
+        BillingIdentity::create([
+            'customer_id' => $this->customer->id,
+            'effective_at' => now()->addDay(),
+            'identity' => ['type' => 'corporate', 'name' => 'Company'],
+        ]);
+        $billing = app(ColocationBillingService::class);
+        $this->assertSame(0.0, $billing->checkoutRate($this->project, $this->plan));
+        $this->travel(1)->days();
+        $this->assertSame(10.0, $billing->checkoutRate($this->project, $this->plan));
+
+        $service = $billing->order($this->project, $this->plan, 'monthly', 'Rack', (string) Str::uuid());
+        $invoice = $service->invoices()->firstOrFail();
+        $this->assertEquals(2500000, $invoice->tax_amount);
+        $this->assertEquals(27500000, $invoice->total_amount);
+        $this->assertSame('corporate', $invoice->billingRecipient()['type']);
+    }
 
     protected function setUp(): void
     {

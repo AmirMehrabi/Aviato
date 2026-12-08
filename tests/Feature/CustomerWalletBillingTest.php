@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AppSetting;
+use App\Models\BillingIdentity;
 use App\Models\CorporateProfile;
 use App\Models\CorporateRequest;
 use App\Models\Customer;
@@ -1203,6 +1204,40 @@ class CustomerWalletBillingTest extends TestCase
             ->assertOk()
             ->assertSee('کسر PAYG')
             ->assertDontSee('شارژ اولیه');
+    }
+
+    public function test_existing_exempt_vm_is_taxed_only_after_its_owners_corporate_billing_cutover(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-06-15 12:00:00', 'Asia/Tehran'));
+        AppSetting::setValue(AppSetting::TAX_RATE_PERCENTAGE, 10, 'float', 'billing');
+        $owner = Customer::factory()->create();
+        $project = $owner->ensureDefaultProject();
+        BillingIdentity::create([
+            'customer_id' => $owner->id,
+            'effective_at' => now()->subHour(),
+            'identity' => ['type' => 'corporate', 'name' => 'Company'],
+        ]);
+        $vm = VirtualMachine::create([
+            'customer_id' => $owner->id,
+            'project_id' => $project->id,
+            'name' => 'existing-vm',
+            'cpu_cores' => 2,
+            'ram_gb' => 4,
+            'disk_gb' => 80,
+            'ip_count' => 1,
+            'pricing_mode' => 'custom',
+            'custom_monthly_price' => 730000,
+            'status' => VirtualMachine::STATUS_RUNNING,
+            'provisioning_status' => VirtualMachine::PROVISION_READY,
+            'tax_exempt' => true,
+            'last_billed_at' => now()->subHours(2),
+        ]);
+
+        $accrual = app(UsageBillingService::class)->accrueVm($vm);
+
+        $this->assertSame(2100, $accrual->amount);
+        $this->assertEquals([0, 10], array_column(array_column($accrual->segments, 'snapshot'), 'tax_rate'));
+        $this->assertTrue($vm->fresh()->tax_exempt);
     }
 
     public function test_usage_charge_command_accrues_hourly_and_daily_settlement_charges_once(): void

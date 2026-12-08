@@ -190,6 +190,36 @@ class CloudVmProvisioningTest extends TestCase
         Bus::assertNotDispatched(ProvisionCloudVirtualMachine::class);
     }
 
+    public function test_customer_creation_rejects_root_and_replaces_root_image_defaults(): void
+    {
+        Bus::fake();
+
+        $customer = Customer::factory()->create();
+        $customer->wallet()->update(['balance' => 1000000]);
+        $project = $customer->ensureDefaultProject();
+        $token = $customer->createToken('VM creation', ['vm:create'])->plainTextToken;
+        [$image, $bundle] = $this->catalog('192.168.10.51');
+        $image->update(['default_username' => 'root']);
+
+        $this->actingAs($customer, 'customer');
+        $portalUrl = $this->customerBaseUrl.'/servers';
+        $apiUrl = '/api/v1/projects/'.$project->uuid.'/virtual-machines';
+        $payload = ['cloud_image_id' => $image->id, 'vm_bundle_id' => $bundle->id];
+
+        $this->from($portalUrl.'/create')->post($portalUrl, $payload + ['login_username' => 'root'])
+            ->assertRedirect($portalUrl.'/create')
+            ->assertSessionHasErrors('login_username');
+        $this->withToken($token)->postJson($apiUrl, $payload + ['login_username' => ' RoOt '])
+            ->assertUnprocessable()
+            ->assertJsonPath('error.fields.login_username.0', 'The root username is not allowed. Choose a different username.');
+        $this->assertDatabaseCount('virtual_machines', 0);
+        Bus::assertNotDispatched(ProvisionCloudVirtualMachine::class);
+
+        $this->post($portalUrl, $payload)->assertRedirect($portalUrl);
+        $this->withToken($token)->postJson($apiUrl, $payload + ['login_username' => ''])->assertCreated();
+        $this->assertSame(['aviato', 'aviato'], VirtualMachine::query()->pluck('login_username')->all());
+    }
+
     public function test_customer_create_rejects_invalid_ssh_public_key(): void
     {
         Bus::fake();

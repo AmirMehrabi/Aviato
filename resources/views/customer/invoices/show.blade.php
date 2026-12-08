@@ -32,7 +32,7 @@
             </article>
             @if($invoice->tax_amount > 0)
             <article class="rounded-3xl border border-slate-200 p-5">
-                <p class="text-xs font-black text-slate-500">مالیات ({{ \App\Support\PersianDigits::format($invoice->tax_rate_percentage, 0) }}٪)</p>
+                <p class="text-xs font-black text-slate-500">مالیات @if($invoice->tax_rate_percentage > 0)({{ \App\Support\PersianDigits::format($invoice->tax_rate_percentage) }}٪)@endif</p>
                 <p class="mt-3 text-xl font-black text-amber-600">{{ $wallets->format($invoice->tax_amount) }}</p>
             </article>
             @endif

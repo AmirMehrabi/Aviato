@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\ColocationPlan;
 use App\Models\ColocationService;
 use App\Models\Invoice;
+use App\Models\Project;
 use App\Services\ColocationBillingService;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentGatewayManager;
@@ -38,7 +39,7 @@ class ColocationController extends Controller
         $project = $this->projects->activeProject($request, $request->user('customer'));
         abort_unless($this->projects->canViewBilling($project, $request->user('customer')) && $plan->customer_id === $project->owner_customer_id && $project->owner->colocation_enabled && ! $project->owner->isSuspended() && $plan->available, 404);
 
-        return view('customer.colocation.checkout', $this->context($request, $project) + ['plan' => $plan, 'checkoutKey' => (string) Str::uuid(), 'planVersion' => hash('sha256', $plan->toJson())]);
+        return view('customer.colocation.checkout', $this->context($request, $project) + ['plan' => $plan, 'checkoutKey' => (string) Str::uuid(), 'taxRate' => $this->billing->checkoutRate($project, $plan), 'planVersion' => $this->planVersion($project, $plan)]);
     }
 
     public function store(Request $request, ColocationPlan $plan)
@@ -53,7 +54,7 @@ class ColocationController extends Controller
         $service = DB::transaction(function () use ($plan, $data, $project) {
             $project->owner()->lockForUpdate()->firstOrFail();
             $plan = ColocationPlan::lockForUpdate()->findOrFail($plan->id);
-            if (! hash_equals(hash('sha256', $plan->toJson()), $data['plan_version'])) {
+            if (! hash_equals($this->planVersion($project, $plan), $data['plan_version'])) {
                 throw ValidationException::withMessages(['plan_version' => 'جزئیات پلن تغییر کرده است. صفحه را تازه‌سازی و مبلغ جدید را بررسی کنید.']);
             }
 
@@ -61,6 +62,13 @@ class ColocationController extends Controller
         });
 
         return redirect()->to(route('customer.colocation.invoices.show', $service->invoices()->oldest('id')->firstOrFail(), false));
+    }
+
+    private function planVersion(Project $project, ColocationPlan $plan): string
+    {
+        $rate = $this->billing->checkoutRate($project, $plan);
+
+        return hash('sha256', $plan->toJson().($rate === (float) $plan->tax_rate ? '' : '|'.$rate));
     }
 
     public function show(Request $request, ColocationService $service)

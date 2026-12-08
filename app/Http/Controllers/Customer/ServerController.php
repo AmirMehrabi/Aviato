@@ -21,6 +21,7 @@ use App\Models\VmBackup;
 use App\Models\VmBundle;
 use App\Models\VmBundleLocationMapping;
 use App\Services\BillingService;
+use App\Services\BillingTax;
 use App\Services\CloudVmProvisioningService;
 use App\Services\CustomerBillingSettings;
 use App\Services\CustomerVmQuotaService;
@@ -309,6 +310,7 @@ class ServerController extends Controller
             'invoiceCount' => $customer->invoices()->count(),
             'creationPricing' => $this->customerBilling->resolve($activeProject->owner),
             'taxEnabled' => AppSetting::taxEnabled(),
+            'taxMandatory' => app(BillingTax::class)->mandatory($activeProject->owner),
             'taxRatePercentage' => AppSetting::taxRatePercentage(),
         ]);
     }
@@ -326,13 +328,15 @@ class ServerController extends Controller
             'cloud_image_id' => ['required', 'integer', 'exists:cloud_images,id,is_active,1'],
             'vm_bundle_id' => ['nullable', 'integer', 'exists:vm_bundles,id'],
             'display_name' => ['nullable', 'string', 'max:128'],
-            'login_username' => ['nullable', 'string', 'max:64'],
+            'login_username' => ['nullable', 'string', 'max:64', 'not_regex:/\A\s*root\s*\z/i'],
             'login_password' => ['nullable', 'string', 'min:8', 'max:255'],
             'ssh_public_key' => ['nullable', 'string', 'max:5000', $this->sshPublicKeyRule()],
             'cpu_cores' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:512'],
             'ram_gb' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:1048576'],
             'disk_gb' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:1048576'],
             'requires_invoice' => ['nullable', 'boolean'],
+        ], [
+            'login_username.not_regex' => 'نام کاربری root مجاز نیست. نام کاربری دیگری وارد کنید.',
         ]);
 
         $data['start_after_create'] = true;
@@ -346,6 +350,7 @@ class ServerController extends Controller
             ->findOrFail($data['cloud_image_id']);
         $location = $this->resolveCreateLocation($image, $data['infrastructure_location_id'] ?? null);
         $data['infrastructure_location_id'] = $location->id;
+        $data['login_username'] = ($data['login_username'] ?? null) ?: $image->customerDefaultUsername();
 
         if (! $this->imageAvailableInLocation($image, $location)) {
             return back()
@@ -372,8 +377,10 @@ class ServerController extends Controller
         $bundle = VmBundle::query()->find((int) ($data['vm_bundle_id'] ?? 0));
         $effectiveMonthlyPrice = $bundle ? $this->effectiveMonthlyPrice($bundle, $location) : 0;
         $creationPricing = $this->customerBilling->resolve($activeProject->owner);
-        $creationCharge = $bundle ? $creationPricing->amount($effectiveMonthlyPrice) : 0;
-        $minimumCreateBalance = $bundle ? $creationPricing->minimumBalance($effectiveMonthlyPrice) : 0;
+        $creationSubtotal = $bundle ? $creationPricing->amount($effectiveMonthlyPrice) : 0;
+        $creationTaxRate = app(BillingTax::class)->rate($activeProject->owner);
+        $creationCharge = app(BillingTax::class)->total($creationSubtotal, $creationTaxRate);
+        $minimumCreateBalance = $bundle ? max($creationCharge, $creationPricing->minimumBalance($effectiveMonthlyPrice)) : 0;
 
         if (! $quota['can_create']) {
             return back()
@@ -414,7 +421,7 @@ class ServerController extends Controller
 
             if ($creationCharge > 0) {
                 $this->wallets->charge($activeProject->owner, $creationCharge, 'هزینه اولیه ساخت ماشین مجازی '.$result['vm']->display_name, $result['vm'], [
-                    'category' => 'vm_creation_fee',
+                    'category' => 'vm_creation_fee', 'tax_rate' => $creationTaxRate, 'tax_amount' => $creationCharge - $creationSubtotal,
                     'percentage' => $creationPricing->percentage,
                     'settings_sources' => $creationPricing->sources(),
                     'monthly_price' => $effectiveMonthlyPrice,
@@ -647,7 +654,7 @@ class ServerController extends Controller
             'wallet' => $wallet,
             'wallets' => $this->wallets,
             'server' => $server,
-            'rebuildFee' => $this->rebuildFee($server),
+            'rebuildFee' => app(BillingTax::class)->total($this->rebuildFee($server), app(BillingTax::class)->rate($server->project?->owner ?? $server->customer)),
             'billing' => $this->billing,
             'monthlyCost' => $monthlyCost,
             'overviewUsage' => $tab === 'overview' ? $this->overviewUsage($server, $canViewBilling) : null,
@@ -724,7 +731,9 @@ class ServerController extends Controller
 
         $billingCustomer = $server->project?->owner ?? $server->customer;
         $creationPricing = $this->customerBilling->resolve($billingCustomer);
-        $rebuildFee = $this->rebuildFee($server, $creationPricing);
+        $rebuildSubtotal = $this->rebuildFee($server, $creationPricing);
+        $rebuildRate = app(BillingTax::class)->rate($billingCustomer);
+        $rebuildFee = app(BillingTax::class)->total($rebuildSubtotal, $rebuildRate);
 
         if ($billingCustomer && $rebuildFee > 0) {
             $wallet = $this->wallets->walletFor($billingCustomer);
@@ -770,6 +779,8 @@ class ServerController extends Controller
         if ($billingCustomer && $rebuildFee > 0) {
             $this->wallets->charge($billingCustomer, $rebuildFee, 'هزینه بازسازی ماشین مجازی '.$server->name, $server, [
                 'category' => 'vm_rebuild_fee',
+                'tax_rate' => $rebuildRate,
+                'tax_amount' => $rebuildFee - $rebuildSubtotal,
                 'creation_charge_percentage' => $creationPricing->percentage,
                 'settings_sources' => $creationPricing->sources(),
                 'rebuild_multiplier_percentage' => app(WorkspaceProtectionSettings::class)->value($server->project, 'vm_rebuild_fee_multiplier_percentage'),

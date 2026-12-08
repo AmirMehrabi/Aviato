@@ -92,6 +92,13 @@ class CloudImage extends Model
         return ($this->provider ?: InfrastructureLocation::PROVIDER_PROXMOX) === InfrastructureLocation::PROVIDER_PROXMOX;
     }
 
+    public function customerDefaultUsername(): string
+    {
+        $username = trim((string) $this->default_username);
+
+        return $username === '' || strcasecmp($username, 'root') === 0 ? 'aviato' : $username;
+    }
+
     protected function casts(): array
     {
         return [

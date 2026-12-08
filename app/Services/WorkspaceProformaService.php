@@ -16,6 +16,7 @@ class WorkspaceProformaService
 
     public function estimate(Project $project): array
     {
+        $project->loadMissing('owner');
         $generatedAt = Jalalian::fromCarbon(now()->setTimezone(config('app.customer_timezone', 'Asia/Tehran')));
         $rows = $project->virtualMachines()
             ->notDeleted()
@@ -23,7 +24,8 @@ class WorkspaceProformaService
             ->get()
             ->sortBy([['display_name', 'asc'], ['id', 'asc']])
             ->values()
-            ->map(function (VirtualMachine $vm): array {
+            ->map(function (VirtualMachine $vm) use ($project): array {
+                $vm->setRelation('project', $project);
                 try {
                     $price = $this->billing->runningMonthlyEstimate($vm);
                 } catch (VmPriceUnavailableException $exception) {
@@ -43,11 +45,11 @@ class WorkspaceProformaService
             ];
 
         return [
-            'project' => $project->loadMissing('owner'),
+            'project' => $project,
             'rows' => $rows,
             'totals' => $totals,
             'currency' => AppSetting::currency(),
-            'taxRate' => AppSetting::taxEnabled() ? AppSetting::taxRatePercentage() : 0,
+            'taxRate' => app(BillingTax::class)->rate($project->owner, AppSetting::taxEnabled() ? AppSetting::taxRatePercentage() : 0),
             'hoursPerMonth' => ResourceRate::hoursPerMonth(),
             'generatedAt' => $generatedAt->format('Y/m/d H:i'),
             'referenceMonth' => Jalali::formatMonthYear($generatedAt->getYear(), $generatedAt->getMonth()),

@@ -3,7 +3,9 @@
 namespace App\Services\Domains;
 
 use App\Models\AppSetting;
+use App\Models\Customer;
 use App\Models\DomainProduct;
+use App\Services\BillingTax;
 use App\Services\WalletService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -81,7 +83,7 @@ class DomainPricingService
             && ($product->provider === 'irpower' ? AppSetting::irpowerKey() !== '' : AppSetting::domainResellerToken() !== '');
     }
 
-    public function quote(string $domain, string $operation, int $period, ?string $provider = null): array
+    public function quote(string $domain, string $operation, int $period, ?string $provider = null, ?Customer $customer = null): array
     {
         $extension = $this->extension($domain);
         $policy = $provider ?? (AppSetting::getValue('domains.provider_routes', [])[$extension] ?? AppSetting::getValue('domains.routing_policy', 'cheapest'));
@@ -102,7 +104,7 @@ class DomainPricingService
             throw ValidationException::withMessages(['domain' => 'واحد پول فروش دامنه هنوز تنظیم نشده است.']);
         }
         $subtotal = $currency === 'IRT' ? (int) ceil($product->retail_price / 10) : $product->retail_price;
-        $rate = AppSetting::taxEnabled() ? AppSetting::taxRatePercentage() : 0;
+        $rate = round(app(BillingTax::class)->rate($customer, AppSetting::taxEnabled() ? AppSetting::taxRatePercentage() : 0), 3);
         $tax = (int) round($subtotal * $rate / 100);
 
         return ['domain_product_id' => $product->id, 'provider' => $product->provider, 'contact_mode' => $product->contact_mode, 'currency' => $currency, 'supplier_price' => $product->supplier_price, 'subtotal' => $subtotal, 'tax_amount' => $tax, 'tax_rate' => $rate, 'total' => $subtotal + $tax, 'quoted_until' => now()->addMinutes(15)];
@@ -115,10 +117,10 @@ class DomainPricingService
         return $renewal && $this->ready($renewal) ? $renewal : null;
     }
 
-    public function renewalPrice(string $domain, string $provider): ?string
+    public function renewalPrice(string $domain, string $provider, ?Customer $customer = null): ?string
     {
         try {
-            $quote = $this->quote($domain, 'renew', 1, $provider);
+            $quote = $this->quote($domain, 'renew', 1, $provider, $customer);
         } catch (ValidationException) {
             return null;
         }

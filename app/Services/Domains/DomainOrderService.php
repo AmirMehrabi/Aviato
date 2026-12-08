@@ -34,7 +34,7 @@ class DomainOrderService
         if ($owned && $owned->name !== $domain) {
             abort(404);
         }
-        $quote = $this->pricing->quote($domain, $operation, $period, $owned?->provider);
+        $quote = $this->pricing->quote($domain, $operation, $period, $owned?->provider, $customer);
         // Reuse an unfinished checkout, including saved contact/setup details.
         $existing = DomainOrder::where('project_id', $project->id)->where('customer_id', $customer->id)->where('domain', $domain)->where('operation', $operation)->where('period', $period)->where('provider', $quote['provider'])->whereIn('status', ['draft', 'awaiting_payment'])->latest('id')->first();
         if ($existing) {
@@ -51,7 +51,7 @@ class DomainOrderService
 
     public function refreshQuote(DomainOrder $order): void
     {
-        $quote = $this->pricing->quote($order->domain, $order->operation, $order->period, $order->provider);
+        $quote = $this->pricing->quote($order->domain, $order->operation, $order->period, $order->provider, $order->customer);
         DB::transaction(function () use ($order, $quote): void {
             $order = DomainOrder::lockForUpdate()->findOrFail($order->id);
             abort_unless(in_array($order->status, ['draft', 'awaiting_payment'], true), 409);
@@ -102,8 +102,9 @@ class DomainOrderService
 
     public function validateSupplier(DomainOrder $order): void
     {
-        $quote = $this->pricing->quote($order->domain, $order->operation, $order->period, $order->provider);
-        if ($quote['total'] !== $order->total || $quote['currency'] !== $order->currency) {
+        $quote = $this->pricing->quote($order->domain, $order->operation, $order->period, $order->provider, $order->customer);
+        if ($quote['total'] !== $order->total || $quote['currency'] !== $order->currency
+            || $quote['tax_amount'] !== $order->tax_amount || (float) $quote['tax_rate'] !== (float) $order->tax_rate) {
             throw ValidationException::withMessages(['payment' => 'قیمت فروش تغییر کرده است. قیمت جدید را بررسی و تأیید کنید.']);
         }
         if ($order->provider === 'irpower') {

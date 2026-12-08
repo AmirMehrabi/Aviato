@@ -16,6 +16,11 @@ use Illuminate\Validation\ValidationException;
 
 class ColocationBillingService
 {
+    public function checkoutRate(Project $project, ColocationPlan $plan): float
+    {
+        return app(BillingTax::class)->rate($project->owner, (float) $plan->tax_rate);
+    }
+
     public function order(Project $project, ColocationPlan $plan, string $interval, string $name, string $checkoutKey): ColocationService
     {
         return DB::transaction(function () use ($project, $plan, $interval, $name, $checkoutKey): ColocationService {
@@ -257,15 +262,16 @@ class ColocationBillingService
             return $existing;
         }
         $subtotal = collect($lines)->sum(fn ($line) => $line['amount'] ?? $line['quantity'] * $line['unit_price']);
-        $tax = (int) round($subtotal * $service->agreement['tax_rate'] / 100);
-        $total = (int) $subtotal + $tax;
+        $rate = app(BillingTax::class)->rate($service->customer, (float) $service->agreement['tax_rate']);
+        $total = app(BillingTax::class)->total((int) $subtotal, $rate);
+        $tax = $total - $subtotal;
         $invoice = Invoice::create([
             'customer_id' => $service->customer_id, 'kind' => 'colocation', 'billing_key' => $key,
             'colocation_service_id' => $service->id, 'colocation_key' => $key,
             'number' => 'CO-'.strtoupper(Str::random(12)), 'status' => $total === 0 ? 'paid' : 'issued',
             'currency' => $service->agreement['currency'], 'period_start' => $start, 'period_end' => $end,
             'issued_at' => now(), 'due_at' => $due, 'paid_at' => $total === 0 ? now() : null,
-            'subtotal_amount' => $subtotal, 'tax_amount' => $tax, 'tax_rate_percentage' => $service->agreement['tax_rate'],
+            'subtotal_amount' => $subtotal, 'tax_amount' => $tax, 'tax_rate_percentage' => $rate,
             'total_amount' => $total, 'meta' => array_merge($meta, ['project_id' => $service->project_id]),
         ]);
         foreach ($lines as $line) {

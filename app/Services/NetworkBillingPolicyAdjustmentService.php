@@ -78,6 +78,10 @@ class NetworkBillingPolicyAdjustmentService
         if ($delta === 0) {
             return;
         }
+        $rate = app(BillingTax::class)->rate($period->customer, at: $period->period_start);
+        $tax = app(BillingTax::class)->total($delta, $rate) - $delta;
+        $delta += $tax;
+        $snapshot = $adjustment->policy_after + ['tax_rate' => $rate, 'tax_exempt' => $rate <= 0];
         $changes = [];
         if ($delta < 0) {
             $accruals = UsageAccrual::query()->whereNull('settled_at')
@@ -91,10 +95,10 @@ class NetworkBillingPolicyAdjustmentService
                     continue;
                 }
                 $segments = $accrual->segments ?? [];
-                $segments[] = ['policy_adjustment_id' => $adjustment->id, 'amount' => -$reduction, 'rated_at' => now()->toIso8601String()];
+                $segments[] = ['policy_adjustment_id' => $adjustment->id, 'amount' => -$reduction, 'snapshot' => $snapshot, 'rated_at' => now()->toIso8601String()];
                 $accrual->forceFill([
                     'amount' => $accrual->amount - $reduction, 'segments' => $segments,
-                    'snapshot' => $adjustment->policy_after,
+                    'snapshot' => $snapshot,
                 ])->save();
                 $changes[] = ['usage_accrual_id' => $accrual->id, 'amount_delta' => -$reduction];
                 $delta += $reduction;
@@ -114,14 +118,14 @@ class NetworkBillingPolicyAdjustmentService
                 'category' => UsageAccrual::CATEGORY_NETWORK, 'resource_type' => 'network_policy_adjustment',
                 'resource_id' => $adjustment->id, 'virtual_machine_id' => $vm->id, 'resource_name' => $vm->name,
                 'service_date' => $serviceDate, 'period_start' => $period->period_start, 'period_end' => now(),
-                'amount' => $delta, 'snapshot' => $adjustment->policy_after,
-                'segments' => [['policy_adjustment_id' => $adjustment->id, 'amount' => $delta]],
+                'amount' => $delta, 'snapshot' => $snapshot,
+                'segments' => [['policy_adjustment_id' => $adjustment->id, 'amount' => $delta, 'tax_amount' => $tax, 'snapshot' => $snapshot]],
             ]);
             $changes[] = ['usage_accrual_id' => $accrual->id, 'amount_delta' => $delta];
             $adjustment->usage_accrual_id = $accrual->id;
         } elseif ($delta !== 0) {
             // Settled ledgers remain immutable; only the outstanding difference affects the wallet.
-            $metadata = ['category' => 'network_usage', 'correction' => true, 'policy_adjustment_id' => $adjustment->id];
+            $metadata = ['category' => 'network_usage', 'correction' => true, 'tax_rate' => $rate, 'policy_adjustment_id' => $adjustment->id];
             $transaction = $delta > 0
                 ? $this->wallets->charge($customer, $delta, 'اصلاح تعرفه کارکرد شبکه', reference: $adjustment, metadata: $metadata)
                 : $this->wallets->refund($customer, -$delta, 'بازپرداخت اصلاح تعرفه شبکه', reference: $adjustment, metadata: $metadata);

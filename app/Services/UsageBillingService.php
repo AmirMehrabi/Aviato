@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\AppSetting;
+use App\Models\BillingIdentity;
 use App\Models\Customer;
 use App\Models\UsageAccrual;
 use App\Models\UsageSettlement;
@@ -93,10 +94,10 @@ class UsageBillingService
                 resourceName: $locked->name,
                 from: $usage['from'],
                 until: $usage['until'],
-                hourlyRate: $this->billing->hourlyDecimal($locked, $locked->isRunning()),
+                hourlyRate: $this->billing->hourlyDecimal($locked, $locked->isRunning(), 0),
                 snapshot: [
                     'pricing' => $locked->pricingSnapshot(),
-                    'tax_rate' => $locked->tax_exempt || ! AppSetting::taxEnabled() ? 0 : AppSetting::taxRatePercentage(),
+                    'tax_rate' => 0,
                     'project_id' => $locked->project_id,
                     'project_name' => $locked->project?->name,
                     'project_owner_id' => $billingCustomer->id,
@@ -152,12 +153,13 @@ class UsageBillingService
                 resourceName: $vm->name,
                 from: $from,
                 until: $until,
-                hourlyRate: $this->billing->backupHourly($locked),
+                hourlyRate: $this->billing->backupHourly($locked, 0),
                 snapshot: [
                     'project_id' => $vm->project_id,
                     'project_name' => $vm->project?->name,
                     'project_owner_id' => $billingCustomer->id,
                     'created_by_customer_id' => $vm->created_by_customer_id,
+                    'tax_exempt' => $vm->tax_exempt,
                     'size_gb' => round($locked->sizeGb(), 4),
                     'size_bytes' => $locked->size_bytes,
                     'volid' => $locked->volid,
@@ -203,12 +205,13 @@ class UsageBillingService
                 resourceName: $vm->name,
                 from: $from,
                 until: $until,
-                hourlyRate: $this->billing->extraDiskHourly($locked),
+                hourlyRate: $this->billing->extraDiskHourly($locked, 0),
                 snapshot: [
                     'project_id' => $vm->project_id,
                     'project_name' => $vm->project?->name,
                     'project_owner_id' => $billingCustomer->id,
                     'created_by_customer_id' => $vm->created_by_customer_id,
+                    'tax_exempt' => $vm->tax_exempt,
                     'disk_device' => $locked->disk_device,
                     'size_gb' => $locked->size_gb,
                     'storage' => $locked->storage,
@@ -438,6 +441,13 @@ class UsageBillingService
         $cursor = CarbonImmutable::instance($from->toImmutable());
         $end = CarbonImmutable::instance($until->toImmutable());
         $lastAccrual = null;
+        $taxPolicy = app(BillingTax::class);
+        $optionalRate = ! ($snapshot['tax_exempt'] ?? true) && AppSetting::taxEnabled() ? AppSetting::taxRatePercentage() : 0;
+        $baseRate = $hourlyRate;
+        $identityBoundaries = BillingIdentity::where('customer_id', $customer->id)
+            ->where('effective_at', '>', $cursor->setTimezone(config('app.timezone')))
+            ->where('effective_at', '<', $end->setTimezone(config('app.timezone')))
+            ->orderBy('effective_at')->get(['effective_at'])->pluck('effective_at');
         $scopeKey = $projectId ? 'project:'.$projectId : 'customer:'.$customer->id;
 
         if ($carryAmount > 0 && $cursor->greaterThanOrEqualTo($end)) {
@@ -446,6 +456,14 @@ class UsageBillingService
 
         while ($cursor->lessThan($end)) {
             $segmentEnd = min($cursor->endOfDay()->addSecond(), $end);
+            $boundary = $identityBoundaries->first(fn ($effectiveAt) => $effectiveAt->gt($cursor));
+            if ($boundary && $boundary->lt($segmentEnd)) {
+                $segmentEnd = $boundary->toImmutable()->setTimezone($cursor->timezone);
+            }
+            $taxRate = $taxPolicy->rate($customer, $optionalRate, $cursor);
+            $snapshot['tax_rate'] = $taxRate;
+            $snapshot['tax_exempt'] = $taxRate <= 0;
+            $hourlyRate = (string) BigDecimal::of((string) $baseRate)->multipliedBy((string) (1 + $taxRate / 100));
             $seconds = max(0, $cursor->diffInSeconds($segmentEnd));
             $serviceDate = $cursor->toDateString();
             $accrual = UsageAccrual::query()->whereDate('service_date', $serviceDate)->firstOrCreate([
@@ -502,6 +520,7 @@ class UsageBillingService
                     'hourly_rate' => 0,
                     'amount' => $carryAmount,
                     'type' => 'carry',
+                    'snapshot' => ['tax_exempt' => true, 'tax_rate' => 0],
                 ];
                 $carryAmount = 0;
             }

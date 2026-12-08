@@ -11,7 +11,7 @@
 @section('content')
 <div class="mx-auto max-w-5xl">
     @include('customer.colocation._navigation')
-    <form method="POST" action="{{ route('customer.colocation.store', $plan->uuid, false) }}" class="grid items-start gap-6 lg:grid-cols-3" x-data="{ interval: @js($selectedInterval), prices: @js(collect($plan->intervals())->mapWithKeys(fn ($label, $key) => [$key => $wallets->format((int) round(($plan->{$key.'_price'} + $plan->setup_fee) * (1 + $plan->tax_rate / 100)), $plan->currency)])) }">
+    <form method="POST" action="{{ route('customer.colocation.store', $plan->uuid, false) }}" class="grid items-start gap-6 lg:grid-cols-3" x-data="{ interval: @js($selectedInterval), prices: @js(collect($plan->intervals())->mapWithKeys(fn ($label, $key) => [$key => $wallets->format((int) round(($plan->{$key.'_price'} + $plan->setup_fee) * (1 + $taxRate / 100)), $plan->currency)])) }">
         @csrf
         <input type="hidden" name="workspace" value="{{ $activeProject->uuid }}"><input type="hidden" name="checkout_key" value="{{ old('checkout_key', $checkoutKey) }}"><input type="hidden" name="plan_version" value="{{ $planVersion }}">
         <div class="space-y-6 lg:col-span-2">
@@ -26,8 +26,8 @@
             </section>
         </div>
         <aside class="colo-card lg:sticky lg:top-6"><h2 class="text-lg font-black text-slate-950">اولین پرداخت</h2><p class="mt-3 text-sm leading-7 text-slate-500">هزینه کامل اولین دوره انتخاب‌شده به‌علاوه راه‌اندازی و مالیات مشخص‌شده.</p>
-            <dl class="mt-5 space-y-4 text-sm"><div class="flex justify-between gap-3"><dt>راه‌اندازی یک‌باره</dt><dd class="font-bold">{{ $wallets->format($plan->setup_fee, $plan->currency) }}</dd></div><div class="flex justify-between"><dt>مالیات</dt><dd>{{ $plan->tax_rate }}٪</dd></div></dl>
-            <div class="my-6 border-t border-slate-200 pt-5"><p class="text-sm text-slate-500">مجموع قابل پرداخت</p><p class="mt-2 text-2xl font-black text-slate-950" x-text="prices[interval]">{{ $wallets->format((int) round(($plan->{$selectedInterval.'_price'} + $plan->setup_fee) * (1 + $plan->tax_rate / 100)), $plan->currency) }}</p></div>
+            <dl class="mt-5 space-y-4 text-sm"><div class="flex justify-between gap-3"><dt>راه‌اندازی یک‌باره</dt><dd class="font-bold">{{ $wallets->format($plan->setup_fee, $plan->currency) }}</dd></div><div class="flex justify-between"><dt>مالیات</dt><dd>{{ $taxRate }}٪</dd></div></dl>
+            <div class="my-6 border-t border-slate-200 pt-5"><p class="text-sm text-slate-500">مجموع قابل پرداخت</p><p class="mt-2 text-2xl font-black text-slate-950" x-text="prices[interval]">{{ $wallets->format((int) round(($plan->{$selectedInterval.'_price'} + $plan->setup_fee) * (1 + $taxRate / 100)), $plan->currency) }}</p></div>
             <p class="mb-5 rounded-xl bg-blue-50 p-3 text-xs leading-7 text-blue-900">شروع دوره پس از تکمیل نصب و تعیین تاریخ توسط تیم ماست. پیش از آن هزینه تمدید ایجاد نمی‌شود.</p>
             <button class="colo-btn w-full">ثبت سفارش و مشاهده صورتحساب</button><p class="mt-3 text-xs leading-6 text-slate-500">در صفحه بعد، درگاه را انتخاب و پرداخت را انجام می‌دهید.</p>
         </aside>

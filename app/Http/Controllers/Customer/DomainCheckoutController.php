@@ -71,7 +71,7 @@ class DomainCheckoutController extends Controller
             'customer' => $request->user('customer'), 'activeProject' => $project, 'order' => $order->load(['product', 'payment', 'managedDomain']), 'wallets' => app(WalletService::class), 'step' => $step,
             'contacts' => $contacts, 'countries' => DomainRegistrant::countries(), 'available' => $available, 'shortfall' => max(0, $order->total - $available), 'gateways' => array_intersect_key($gateways->available(), array_flip(['mellat', 'zibal'])),
             'walletUsable' => $available >= $order->total && ! app(WalletService::class)->walletFor($order->customer)->is_locked,
-            'renewalPrice' => $pricing->renewalPrice($order->domain, $order->provider),
+            'renewalPrice' => $pricing->renewalPrice($order->domain, $order->provider, $project->owner),
         ]);
     }
 

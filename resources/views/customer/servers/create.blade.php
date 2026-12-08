@@ -64,6 +64,7 @@
             creationChargeEnabled: @js($creationPricing->enabled),
             creationChargePercentage: @js($creationPricing->percentage),
             taxEnabled: @js($taxEnabled),
+            taxMandatory: @js($taxMandatory),
             taxRatePercentage: @js($taxRatePercentage),
             currency: @js(\App\Models\AppSetting::currency()),
             osFamilies: @js($osFamilies),
@@ -110,7 +111,7 @@
                 'kind' => $image->provider ?: 'proxmox',
                 'location_id' => $image->infrastructure_location_id,
                 'account_id' => data_get($image->provider_metadata, 'hetzner_account_id'),
-                'default_username' => $image->default_username,
+                'default_username' => $image->customerDefaultUsername(),
                 'access_setup_available' => $image->cloud_init_enabled,
                 'allowed_bundle_ids' => $image->allowedBundles->pluck('id')->values()->all(),
                 'available_ip_count' => (int) ($ipAvailability[$image->id] ?? 0),
@@ -330,7 +331,8 @@
                             <label class="block">
                                 <span class="text-sm font-black text-slate-700">Username</span>
                                 <input name="login_username" x-model="form.login_username" :disabled="!cloudInitEnabled" dir="ltr" autocomplete="username" class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-4 py-3 text-left shadow-sm transition focus:border-[#0069FF] focus:outline-none focus:ring-4 focus:ring-[#0069FF]/10 disabled:cursor-not-allowed disabled:bg-slate-100">
-                                @error('login_username') <span class="mt-1 block text-xs font-bold text-red-600">{{ $message }}</span> @enderror
+                                <span x-show="rootUsernameEntered" x-cloak class="mt-1 block text-xs font-bold text-red-600">نام کاربری root مجاز نیست. نام کاربری دیگری وارد کنید.</span>
+                                @error('login_username') <span x-show="!rootUsernameEntered" class="mt-1 block text-xs font-bold text-red-600">{{ $message }}</span> @enderror
                             </label>
                             <label class="block">
                                 <span class="flex items-center justify-between gap-3">
@@ -395,9 +397,9 @@
                         <p class="mt-2 text-xs font-bold leading-6 text-slate-500">پس از ساخت، مصرف PAYG از کیف پول پروژه محاسبه می شود.</p>
                     </div>
 
-                    <div x-show="taxEnabled" class="mt-4">
+                    <div x-show="taxEnabled || taxMandatory" class="mt-4">
                         <label class="flex cursor-pointer items-center gap-3 rounded-xl border border-[#B8D6FF] bg-white p-4 transition hover:border-[#0069FF] hover:shadow-sm">
-                            <input type="checkbox" x-model="form.requires_invoice" class="size-4 rounded border-slate-300 text-[#0069FF] focus:ring-[#0069FF]">
+                            <input type="checkbox" x-model="form.requires_invoice" :disabled="taxMandatory" class="size-4 rounded border-slate-300 text-[#0069FF] focus:ring-[#0069FF]">
                             <span class="text-xs font-bold leading-6 text-slate-600">نیاز به صورتحساب رسمی (شامل مالیات)</span>
                         </label>
                     </div>
@@ -443,6 +445,7 @@
             profileUrl: config.profileUrl,
             quota: config.quota,
             taxEnabled: config.taxEnabled || false,
+            taxMandatory: config.taxMandatory || false,
             taxRatePercentage: Number(config.taxRatePercentage || 0),
             currency: config.currency || 'IRR',
             osFamilies: config.osFamilies,
@@ -465,7 +468,7 @@
                 login_password: '',
                 login_password_confirmation: '',
                 ssh_public_key: @js(old('ssh_public_key', '')),
-                requires_invoice: false,
+                requires_invoice: config.taxMandatory || false,
             },
             countryFlag(country) {
                 return { iran: '🇮🇷', usa: '🇺🇸', singapour: '🇸🇬', germany: '🇩🇪', france: '🇫🇷', IR: '🇮🇷', US: '🇺🇸', SG: '🇸🇬', DE: '🇩🇪', FR: '🇫🇷' }[country] || '🌐';
@@ -521,11 +524,21 @@
             get selectedOsLabel() {
                 return this.osFamilies.find((family) => family.key === this.form.os_family)?.label || '';
             },
+            get minimumCreateBalance() {
+                const minimum = Number(this.selectedBundle?.minimum_create_balance || 0);
+                if (!this.taxMandatory || !config.creationChargeEnabled) return minimum;
+                const fee = Math.round(this.monthlyBasePrice * config.creationChargePercentage / 100);
+                return Math.max(minimum, fee + Math.round(fee * this.taxRatePercentage / 100));
+            },
             get minimumBalanceLabel() {
-                return this.selectedBundle?.minimum_create_balance_label || '—';
+                if (!this.selectedBundle) return '—';
+                if (this.minimumCreateBalance === Number(this.selectedBundle.minimum_create_balance)) {
+                    return this.selectedBundle.minimum_create_balance_label;
+                }
+                return new Intl.NumberFormat('fa-IR').format(this.minimumCreateBalance) + ' IRR';
             },
             get walletCanCreate() {
-                return this.selectedBundle && this.walletBalance >= Number(this.selectedBundle.minimum_create_balance || 0);
+                return this.selectedBundle && this.walletBalance >= this.minimumCreateBalance;
             },
             get walletNeedsTopUp() {
                 return Boolean(this.selectedBundle) && !this.walletCanCreate;
@@ -534,10 +547,10 @@
                 return this.walletCanCreate && Boolean(this.quota.can_create) && Boolean(this.selectedImage?.has_available_ip);
             },
             get canSubmit() {
-                return !this.submitting && this.canCreate && this.form.infrastructure_location_id && this.form.cloud_image_id && this.form.vm_bundle_id && this.selectedBundle && !this.sshKeyInvalid;
+                return !this.submitting && this.canCreate && this.form.infrastructure_location_id && this.form.cloud_image_id && this.form.vm_bundle_id && this.selectedBundle && !this.rootUsernameEntered && !this.sshKeyInvalid;
             },
             get showsTax() {
-                return this.taxEnabled && this.form.requires_invoice && this.selectedBundle;
+                return (this.taxMandatory || (this.taxEnabled && this.form.requires_invoice)) && this.selectedBundle;
             },
             get monthlyBasePrice() {
                 return this.selectedBundle?.monthly_price || 0;
@@ -565,6 +578,9 @@
             get osPrefix() {
                 const prefixes = { ubuntu: 'UBNT', debian: 'DBN', rocky: 'RKL', router_os: 'ROS', windows: 'WND' };
                 return prefixes[this.form.os_family] || 'VM';
+            },
+            get rootUsernameEntered() {
+                return this.cloudInitEnabled && String(this.form.login_username ?? '').trim().toLowerCase() === 'root';
             },
             get sshKeyAdded() {
                 return this.form.ssh_public_key.trim().length > 0;
@@ -604,7 +620,7 @@
             },
             applyImage() {
                 if (!this.selectedImage) return;
-                this.form.login_username = this.cloudInitEnabled ? (this.selectedImage.default_username || 'ubuntu') : '';
+                this.form.login_username = this.cloudInitEnabled ? this.selectedImage.default_username : '';
                 this.syncBundleSelection();
             },
             bundleWithLocationPrice(bundle) {

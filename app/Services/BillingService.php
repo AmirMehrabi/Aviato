@@ -89,30 +89,28 @@ class BillingService
 
     public function monthlyBeforeTax(VirtualMachine $vm): int
     {
-        $multiplier = ! $vm->tax_exempt && AppSetting::taxEnabled() ? AppSetting::taxMultiplier() : 1;
+        $multiplier = 1 + app(BillingTax::class)->vmRate($vm) / 100;
 
         return (int) round($this->hourlyWhenRunning($vm) * ResourceRate::hoursPerMonth() / $multiplier);
     }
 
-    public function hourlyDecimal(VirtualMachine $vm, bool $running): string
+    public function hourlyDecimal(VirtualMachine $vm, bool $running, ?float $taxRate = null): string
     {
         if ($vm->pricing_mode === 'custom') {
             $monthly = $running ? $vm->custom_monthly_price : $vm->custom_stopped_monthly_price;
             $value = BigDecimal::of((string) $monthly)->dividedBy(ResourceRate::hoursPerMonth(), 12, RoundingMode::HalfUp);
-            if (! $vm->tax_exempt && AppSetting::taxEnabled()) {
-                $value = $value->multipliedBy((string) AppSetting::taxMultiplier());
-            }
+            $value = $value->multipliedBy((string) (1 + ($taxRate ?? app(BillingTax::class)->vmRate($vm)) / 100));
 
             return (string) $value;
         }
 
-        return sprintf('%.12F', $running ? $this->hourlyWhenRunning($vm) : $this->persistentHourly($vm));
+        return sprintf('%.12F', $running ? $this->applyTaxIfApplicable($this->runningHourlyBeforeTax($vm), $vm, $taxRate) : $this->persistentHourly($vm, $taxRate));
     }
 
-    public function persistentHourly(VirtualMachine $vm): float
+    public function persistentHourly(VirtualMachine $vm, ?float $taxRate = null): float
     {
         if ($vm->pricing_mode === 'custom') {
-            return $this->applyTaxIfApplicable($vm->custom_stopped_monthly_price / ResourceRate::hoursPerMonth(), $vm);
+            return $this->applyTaxIfApplicable($vm->custom_stopped_monthly_price / ResourceRate::hoursPerMonth(), $vm, $taxRate);
         }
 
         if ($vm->pricing_mode === 'resources' && $vm->isProxmox()) {
@@ -120,6 +118,7 @@ class BillingService
 
             return $this->applyTaxIfApplicable(
                 $vm->disk_gb * $this->rate($rates, ResourceRate::DISK) + $vm->ip_count * $this->rate($rates, ResourceRate::IP), $vm,
+                $taxRate,
             );
         }
 
@@ -130,15 +129,15 @@ class BillingService
             : null;
         $monthly = $override ?? $vm->bundle?->stopped_monthly_price;
         if ($monthly !== null) {
-            return $this->applyTaxIfApplicable((float) $monthly / ResourceRate::hoursPerMonth(), $vm);
+            return $this->applyTaxIfApplicable((float) $monthly / ResourceRate::hoursPerMonth(), $vm, $taxRate);
         }
 
         if ($vm->pricing_mode === 'custom') {
-            return $this->applyTaxIfApplicable($vm->custom_monthly_price / ResourceRate::hoursPerMonth(), $vm);
+            return $this->applyTaxIfApplicable($vm->custom_monthly_price / ResourceRate::hoursPerMonth(), $vm, $taxRate);
         }
 
         if ($vm->isHetzner()) {
-            return $this->applyTaxIfApplicable($this->hetznerHourly($vm), $vm);
+            return $this->applyTaxIfApplicable($this->hetznerHourly($vm), $vm, $taxRate);
         }
 
         $rates = $this->rates();
@@ -148,15 +147,15 @@ class BillingService
             $base = min($base, (float) $vm->bundle->hourly_price);
         }
 
-        return $this->applyTaxIfApplicable($base, $vm);
+        return $this->applyTaxIfApplicable($base, $vm, $taxRate);
     }
 
-    public function backupHourly(VmBackup $backup): float
+    public function backupHourly(VmBackup $backup, ?float $taxRate = null): float
     {
         $rates = $this->rates();
         $base = $backup->sizeGb() * $this->rate($rates, ResourceRate::BACKUP);
 
-        return $this->applyTaxIfApplicable($base, $backup->virtualMachine);
+        return $this->applyTaxIfApplicable($base, $backup->virtualMachine, $taxRate);
     }
 
     public function diskHourly(int $sizeGb): float
@@ -164,11 +163,11 @@ class BillingService
         return $sizeGb * $this->rate($this->rates(), ResourceRate::DISK);
     }
 
-    public function extraDiskHourly(VmDisk $disk): float
+    public function extraDiskHourly(VmDisk $disk, ?float $taxRate = null): float
     {
         $base = $this->diskHourly($disk->size_gb);
 
-        return $this->applyTaxIfApplicable($base, $disk->virtualMachine);
+        return $this->applyTaxIfApplicable($base, $disk->virtualMachine, $taxRate);
     }
 
     public function customerSummary(int $customerId): array
@@ -223,16 +222,11 @@ class BillingService
         ];
     }
 
-    private function applyTaxIfApplicable(float $hourlyRate, ?VirtualMachine $vm): float
+    private function applyTaxIfApplicable(float $hourlyRate, ?VirtualMachine $vm, ?float $taxRate = null): float
     {
-        if (! $vm || $vm->tax_exempt || ! AppSetting::taxEnabled()) {
-            return $hourlyRate;
-        }
-
-        return $hourlyRate * AppSetting::taxMultiplier();
+        return $hourlyRate * (1 + ($taxRate ?? app(BillingTax::class)->vmRate($vm)) / 100);
     }
 
-    /** @return Collection<string, ResourceRate> */
     private function rates(): Collection
     {
         return ResourceRate::query()->where('is_active', true)->get()->keyBy('resource');

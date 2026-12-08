@@ -66,6 +66,14 @@ class NetworkUsageRatingService
             $amount = $this->policies->amount($ratedBytes, $period->included_bytes, $period->price_per_unit, $period->price_unit_bytes);
             $delta = $amount - (int) $period->accrued_amount;
 
+            $previousRating = NetworkUsageRating::query()
+                ->where('network_usage_bucket_id', $bucket->id)
+                ->where('vm_network_billing_period_id', $period->id)
+                ->oldest('id')->first();
+            $taxRate = $previousRating
+                ? (float) ($previousRating->policy_snapshot['tax_rate'] ?? 0)
+                : app(BillingTax::class)->rate($period->customer, at: $bucket->interval_start);
+
             $rating = NetworkUsageRating::query()->create([
                 'network_usage_bucket_id' => $bucket->id,
                 'vm_network_billing_period_id' => $period->id,
@@ -75,7 +83,7 @@ class NetworkUsageRatingService
                 'rated_bytes' => $bucket->status === 'void' ? 0 : $this->policies->ratedBytes($period->direction, $bucket->ingress_bytes, $bucket->egress_bytes),
                 'amount_delta' => $delta,
                 'period_amount_after' => $amount,
-                'policy_snapshot' => $period->policy_snapshot,
+                'policy_snapshot' => $period->policy_snapshot + ['tax_rate' => $taxRate],
             ]);
 
             $this->applyFinancialDelta($vm, $period, $bucket, $rating, $delta);
@@ -98,6 +106,11 @@ class NetworkUsageRatingService
         if (! $customer) {
             throw new RuntimeException('VM has no billing customer.');
         }
+        $taxPolicy = app(BillingTax::class);
+        $rate = $rating->policy_snapshot['tax_rate'];
+        $tax = $taxPolicy->total($delta, $rate) - $delta;
+        $delta += $tax;
+        $snapshot = $period->policy_snapshot + ['tax_rate' => $rate, 'tax_exempt' => $rate <= 0];
         $scopeKey = $vm->project_id ? 'project:'.$vm->project_id : 'customer:'.$customer->id;
         $localDate = $bucket->interval_start->copy()->setTimezone($period->timezone)->toDateString();
         $identity = [
@@ -109,14 +122,14 @@ class NetworkUsageRatingService
         $accrual ??= UsageAccrual::query()->create($identity + ['service_date' => $localDate] + [
             'project_id' => $vm->project_id, 'virtual_machine_id' => $vm->id, 'resource_name' => $vm->name,
             'period_start' => $bucket->interval_start, 'period_end' => $bucket->interval_end,
-            'amount' => 0, 'segments' => [], 'snapshot' => $period->policy_snapshot,
+            'amount' => 0, 'segments' => [], 'snapshot' => $snapshot,
         ]);
         $accrual = UsageAccrual::query()->whereKey($accrual->id)->lockForUpdate()->firstOrFail();
 
         if (! $accrual->settled_at && (int) $accrual->amount + $delta >= 0) {
             $segments = $accrual->segments ?? [];
-            $segments[] = ['bucket_id' => $bucket->bucket_id, 'revision' => $bucket->revision, 'amount' => $delta, 'rated_at' => now()->toIso8601String()];
-            $accrual->forceFill(['amount' => (int) $accrual->amount + $delta, 'segments' => $segments, 'snapshot' => $period->policy_snapshot])->save();
+            $segments[] = ['bucket_id' => $bucket->bucket_id, 'revision' => $bucket->revision, 'amount' => $delta, 'tax_amount' => $tax, 'snapshot' => $snapshot, 'rated_at' => now()->toIso8601String()];
+            $accrual->forceFill(['amount' => (int) $accrual->amount + $delta, 'segments' => $segments, 'snapshot' => $snapshot])->save();
             $rating->forceFill(['usage_accrual_id' => $accrual->id])->save();
 
             return;
@@ -124,8 +137,8 @@ class NetworkUsageRatingService
 
         // Historical settlements are immutable. Corrections become separately auditable wallet adjustments.
         $transaction = $delta > 0
-            ? $this->wallets->charge($customer, $delta, 'اصلاح کارکرد شبکه', reference: $rating, metadata: ['category' => 'network_usage', 'correction' => true, 'bucket_id' => $bucket->bucket_id, 'revision' => $bucket->revision])
-            : $this->wallets->refund($customer, abs($delta), 'بازپرداخت اصلاح کارکرد شبکه', reference: $rating, metadata: ['category' => 'network_usage', 'correction' => true, 'bucket_id' => $bucket->bucket_id, 'revision' => $bucket->revision]);
+            ? $this->wallets->charge($customer, $delta, 'اصلاح کارکرد شبکه', reference: $rating, metadata: ['category' => 'network_usage', 'correction' => true, 'tax_rate' => $rate, 'tax_amount' => $tax, 'bucket_id' => $bucket->bucket_id, 'revision' => $bucket->revision])
+            : $this->wallets->refund($customer, abs($delta), 'بازپرداخت اصلاح کارکرد شبکه', reference: $rating, metadata: ['category' => 'network_usage', 'correction' => true, 'tax_rate' => $rate, 'tax_amount' => $tax, 'bucket_id' => $bucket->bucket_id, 'revision' => $bucket->revision]);
         $rating->forceFill(['wallet_transaction_id' => $transaction->id])->save();
     }
 }

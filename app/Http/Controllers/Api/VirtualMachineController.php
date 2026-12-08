@@ -15,6 +15,7 @@ use App\Models\VmBundle;
 use App\Models\VmBundleLocationMapping;
 use App\Models\VmNetworkBillingPeriod;
 use App\Models\VmOperation;
+use App\Services\BillingTax;
 use App\Services\CloudVmProvisioningService;
 use App\Services\CustomerBillingSettings;
 use App\Services\CustomerVmQuotaService;
@@ -69,7 +70,7 @@ class VirtualMachineController extends Controller
                 ])->values(),
                 'images' => $images->map(fn (CloudImage $image): array => [
                     'id' => $image->id, 'name' => $image->name, 'os_family' => $image->os_family, 'os_version' => $image->os_version,
-                    'default_username' => $image->default_username, 'cloud_init_enabled' => (bool) $image->cloud_init_enabled,
+                    'default_username' => $image->customerDefaultUsername(), 'cloud_init_enabled' => (bool) $image->cloud_init_enabled,
                     'minimums' => ['cpu_cores' => (int) $image->min_cpu_cores, 'ram_gb' => (int) $image->min_ram_gb, 'disk_gb' => (int) $image->min_disk_gb],
                     'location_ids' => $locations->filter(fn ($location) => $this->imageAvailable($image, $location))->pluck('id')->values(),
                     'allowed_bundle_ids' => $image->allowedBundles->pluck('id')->map(fn ($id) => (int) $id)->values(),
@@ -129,7 +130,19 @@ class VirtualMachineController extends Controller
             return $this->error('You do not have VM management access to this project.', 'project_forbidden', 403);
         }
         $data = $request->validate([
-            'infrastructure_location_id' => ['nullable', 'integer', 'exists:infrastructure_locations,id'], 'cloud_image_id' => ['required', 'integer', 'exists:cloud_images,id'], 'vm_bundle_id' => ['nullable', 'integer', 'exists:vm_bundles,id'], 'display_name' => ['nullable', 'string', 'max:128'], 'login_username' => ['nullable', 'string', 'max:64'], 'login_password' => ['nullable', 'string', 'min:8', 'max:255'], 'ssh_public_key' => ['nullable', 'string', 'max:5000'], 'requires_invoice' => ['nullable', 'boolean'], 'cpu_cores' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:512'], 'ram_gb' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:1048576'], 'disk_gb' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:1048576'],
+            'infrastructure_location_id' => ['nullable', 'integer', 'exists:infrastructure_locations,id'],
+            'cloud_image_id' => ['required', 'integer', 'exists:cloud_images,id'],
+            'vm_bundle_id' => ['nullable', 'integer', 'exists:vm_bundles,id'],
+            'display_name' => ['nullable', 'string', 'max:128'],
+            'login_username' => ['nullable', 'string', 'max:64', 'not_regex:/\A\s*root\s*\z/i'],
+            'login_password' => ['nullable', 'string', 'min:8', 'max:255'],
+            'ssh_public_key' => ['nullable', 'string', 'max:5000'],
+            'requires_invoice' => ['nullable', 'boolean'],
+            'cpu_cores' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:512'],
+            'ram_gb' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:1048576'],
+            'disk_gb' => ['required_without:vm_bundle_id', 'integer', 'min:1', 'max:1048576'],
+        ], [
+            'login_username.not_regex' => 'The root username is not allowed. Choose a different username.',
         ]);
         $image = CloudImage::query()->with(['allowedBundles', 'infrastructureLocation', 'nodeMappings'])->where('is_active', true)->find($data['cloud_image_id']);
         $location = $image ? $this->resolveLocation($image, $data['infrastructure_location_id'] ?? null) : null;
@@ -161,8 +174,10 @@ class VirtualMachineController extends Controller
         }
         $price = $bundle ? $this->effectivePrice($bundle, $location) : 0;
         $creationPricing = $this->customerBilling->resolve($project->owner);
-        $charge = $bundle ? $creationPricing->amount($price) : 0;
-        if ($bundle && $wallet->balance < $creationPricing->minimumBalance($price)) {
+        $creationSubtotal = $bundle ? $creationPricing->amount($price) : 0;
+        $creationTaxRate = app(BillingTax::class)->rate($project->owner);
+        $charge = app(BillingTax::class)->total($creationSubtotal, $creationTaxRate);
+        if ($bundle && $wallet->balance < max($charge, $creationPricing->minimumBalance($price))) {
             return $this->error('The project wallet does not meet the minimum creation balance.', 'insufficient_balance', 422);
         }
         if ($location->isProxmox() && $this->availableIpCount($image) < 1) {
@@ -173,10 +188,11 @@ class VirtualMachineController extends Controller
         $data['network_bridge'] = 'vmbr1';
         $data['tax_exempt'] = ! ($data['requires_invoice'] ?? false);
         $data['infrastructure_location_id'] = $location->id;
+        $data['login_username'] = ($data['login_username'] ?? null) ?: $image->customerDefaultUsername();
         try {
             $result = $this->provisioning->create($customer, $data, project: $project);
             if ($charge > 0) {
-                $this->wallets->charge($project->owner, $charge, 'VM creation fee '.$result['vm']->display_name, $result['vm'], ['category' => 'vm_creation_fee', 'percentage' => $creationPricing->percentage, 'settings_sources' => $creationPricing->sources(), 'monthly_price' => $price, 'provider' => $location->provider]);
+                $this->wallets->charge($project->owner, $charge, 'VM creation fee '.$result['vm']->display_name, $result['vm'], ['category' => 'vm_creation_fee', 'tax_rate' => $creationTaxRate, 'tax_amount' => $charge - $creationSubtotal, 'percentage' => $creationPricing->percentage, 'settings_sources' => $creationPricing->sources(), 'monthly_price' => $price, 'provider' => $location->provider]);
             }
             $request->attributes->set('api_generated_password', $result['password']);
 
