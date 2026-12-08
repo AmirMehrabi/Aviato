@@ -153,36 +153,6 @@
         }
     @endphp
 
-    @if (($walletIsDepleted || $walletIsLocked) && $canViewBilling && !request()->routeIs('*customer.colocation.*') && !($payment->invoice_id ?? false))
-        <div class="border-b {{ $walletIsOverdrawn || $walletIsLocked ? 'border-red-200 bg-red-50 text-red-900' : 'border-amber-200 bg-amber-50 text-amber-900' }} px-4 py-3 sm:px-6 lg:px-8">
-            <div class="mx-auto flex max-w-[1600px] flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div class="flex items-start gap-3">
-                    <span class="mt-0.5 grid size-10 shrink-0 place-items-center rounded-xl {{ $walletIsOverdrawn || $walletIsLocked ? 'bg-red-600' : 'bg-amber-500' }} text-white">
-                        <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                            <path d="M12 8v5" stroke-linecap="round"/>
-                            <path d="M12 17h.01" stroke-linecap="round"/>
-                            <path d="M10.3 3.9h3.4L22 17.8A2 2 0 0 1 20.3 21H3.7A2 2 0 0 1 2 17.8L10.3 3.9Z" stroke-linejoin="round"/>
-                        </svg>
-                    </span>
-                    <div>
-                        <p class="text-xs font-black {{ $walletIsOverdrawn || $walletIsLocked ? 'text-red-700' : 'text-amber-700' }}">{{ $walletIsOverdrawn ? 'موجودی کیف پول منفی است' : ($walletIsDepleted ? 'کیف پول شما خالی است' : 'کیف پول قفل است') }}</p>
-                        <p class="mt-1 text-sm font-bold leading-7 {{ $walletIsOverdrawn || $walletIsLocked ? 'text-red-800' : 'text-amber-800' }}">
-                            {{ $walletIsLocked ? 'برای ادامه استفاده، وضعیت کیف پول را بررسی کنید. مشاهده و مدیریت حساب همچنان در دسترس است.' : 'برای ساخت سرویس جدید یا افزایش مصرف، کیف پول‌تان را شارژ کنید.' }}
-                        </p>
-                    </div>
-                </div>
-                <div class="flex flex-wrap gap-2">
-                    <a href="{{ route('customer.wallet.show', $walletIsLocked ? [] : ['topup' => 1, 'restore' => 1], false) }}" class="inline-flex min-h-11 items-center justify-center rounded-xl {{ $walletIsOverdrawn || $walletIsLocked ? 'bg-red-600 hover:bg-red-500' : 'bg-amber-500 hover:bg-amber-400' }} px-4 py-2 text-sm font-black text-white transition">
-                        {{ $walletIsLocked ? 'بررسی کیف پول' : 'شارژ کیف پول' }}
-                    </a>
-                    <a href="{{ route('customer.suspension.notice', [], false) }}" class="inline-flex items-center justify-center rounded-xl border {{ $walletIsOverdrawn || $walletIsLocked ? 'border-red-200 text-red-700 hover:bg-red-100' : 'border-amber-200 text-amber-700 hover:bg-amber-100' }} bg-white px-4 py-2 text-sm font-black transition">
-                        مشاهده توضیح
-                    </a>
-                </div>
-            </div>
-        </div>
-    @endif
-
     <div
         x-data="{
             sidebarOpen: false,
@@ -475,6 +445,36 @@
         </aside>
 
         <main :inert="sidebarOpen && !window.matchMedia('(min-width: 1024px)').matches" class="min-w-0 {{ View::hasSection('full_width_header') ? 'min-h-screen bg-[#F8FAFC]' : '' }}">
+            @if (($walletIsDepleted || $walletIsLocked) && $canViewBilling && !request()->routeIs('*customer.colocation.*') && !($payment->invoice_id ?? false))
+                <div class="border-b {{ $walletIsOverdrawn || $walletIsLocked ? 'border-red-200 bg-red-50 text-red-900' : 'border-amber-200 bg-amber-50 text-amber-900' }} px-4 py-3 sm:px-6 lg:px-8">
+                    <div class="mx-auto flex max-w-[1600px] flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                        <div class="flex items-start gap-3">
+                            <span class="mt-0.5 grid size-10 shrink-0 place-items-center rounded-xl {{ $walletIsOverdrawn || $walletIsLocked ? 'bg-red-600' : 'bg-amber-500' }} text-white">
+                                <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                                    <path d="M12 8v5" stroke-linecap="round"/>
+                                    <path d="M12 17h.01" stroke-linecap="round"/>
+                                    <path d="M10.3 3.9h3.4L22 17.8A2 2 0 0 1 20.3 21H3.7A2 2 0 0 1 2 17.8L10.3 3.9Z" stroke-linejoin="round"/>
+                                </svg>
+                            </span>
+                            <div>
+                                <p class="text-xs font-black {{ $walletIsOverdrawn || $walletIsLocked ? 'text-red-700' : 'text-amber-700' }}">{{ $walletIsOverdrawn ? 'موجودی کیف پول منفی است' : ($walletIsDepleted ? 'کیف پول شما خالی است' : 'کیف پول قفل است') }}</p>
+                                <p class="mt-1 text-sm font-bold leading-7 {{ $walletIsOverdrawn || $walletIsLocked ? 'text-red-800' : 'text-amber-800' }}">
+                                    {{ $walletIsLocked ? 'برای ادامه استفاده، وضعیت کیف پول را بررسی کنید. مشاهده و مدیریت حساب همچنان در دسترس است.' : 'برای ساخت سرویس جدید یا افزایش مصرف، کیف پول‌تان را شارژ کنید.' }}
+                                </p>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <a href="{{ route('customer.wallet.show', $walletIsLocked ? [] : ['topup' => 1, 'restore' => 1], false) }}" class="inline-flex min-h-11 items-center justify-center rounded-xl {{ $walletIsOverdrawn || $walletIsLocked ? 'bg-red-600 hover:bg-red-500' : 'bg-amber-500 hover:bg-amber-400' }} px-4 py-2 text-sm font-black text-white transition">
+                                {{ $walletIsLocked ? 'بررسی کیف پول' : 'شارژ کیف پول' }}
+                            </a>
+                            <a href="{{ route('customer.suspension.notice', [], false) }}" class="inline-flex items-center justify-center rounded-xl border {{ $walletIsOverdrawn || $walletIsLocked ? 'border-red-200 text-red-700 hover:bg-red-100' : 'border-amber-200 text-amber-700 hover:bg-amber-100' }} bg-white px-4 py-2 text-sm font-black transition">
+                                مشاهده توضیح
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            @endif
+
             <header class="sticky top-0 z-20 border-b border-slate-200 bg-white/95 px-3 shadow-sm shadow-slate-200/50 backdrop-blur sm:px-4 md:px-6 lg:px-8">
                 <div class="flex h-16 items-center justify-between gap-2">
                     <button
