@@ -24,6 +24,8 @@ export function customerServerStatus(config) {
                 ssh_ready: false,
                 ssh_label: 'اتصال در انتظار',
                 ssh_class: 'bg-amber-50 text-amber-700',
+                console_ready: false,
+                console_unavailable_reason: null,
             };
         },
         destroy() {
@@ -48,7 +50,8 @@ export function customerServerStatus(config) {
                 .then((response) => response.ok ? response.json() : Promise.reject(response))
                 .then((data) => {
                     (data.servers || []).forEach((server) => {
-                        this.servers[server.id] = server;
+                        const current = this.servers[server.id];
+                        if (current) Object.assign(current, server);
                     });
                 })
                 .catch(() => {})

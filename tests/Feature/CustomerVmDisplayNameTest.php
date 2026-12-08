@@ -113,7 +113,20 @@ class CustomerVmDisplayNameTest extends TestCase
 
         $this->actingAs($owner, 'customer')->get($this->base.'/servers?search=Production')
             ->assertOk()->assertViewHas('servers', fn ($servers) => $servers->count() === 1 && $servers->first()->id === $vm->id)
-            ->assertSee('Production Database')->assertDontSee('Production Secret');
+            ->assertSee('Production Database')
+            ->assertDontSee('Production Secret')
+            ->assertSee('1 ماشین مطابق فیلترها از 1 ماشین')
+            ->assertSee('<th scope="row"', false)
+            ->assertSee('role="list" aria-labelledby="server-list-heading"', false)
+            ->assertSee('label for="server-search"', false)
+            ->assertSee('aria-label="کنسول سرور Production Database"', false)
+            ->assertSee('aria-disabled="true" tabindex="-1"', false)
+            ->assertSee('اتصال کنسول برای این سرور تنظیم نشده است.')
+            ->assertSee('/backups#server-'.$vm->uuid, false);
+
+        $this->get($this->base.'/backups')
+            ->assertOk()
+            ->assertSee('id="server-'.$vm->uuid.'"', false);
     }
 
     private function createVm(Customer $owner): VirtualMachine

@@ -1078,10 +1078,13 @@ class CloudVmProvisioningTest extends TestCase
             ->assertJsonPath('servers.0.id', $owned->uuid)
             ->assertJsonPath('servers.0.status_label', 'خاموش')
             ->assertJsonPath('servers.0.provisioning_pending', true)
+            ->assertJsonPath('servers.0.console_ready', false)
+            ->assertJsonPath('servers.0.console_unavailable_reason', 'سرور برای اتصال به کنسول آماده نیست.')
             ->assertJsonPath('servers.0.ssh_ready', false)
             ->assertJsonPath('servers.0.ssh_label', 'اتصال در انتظار');
 
         $owned->forceFill([
+            'vmid' => 101,
             'status' => VirtualMachine::STATUS_RUNNING,
             'provisioning_status' => VirtualMachine::PROVISION_READY,
         ])->save();
@@ -1091,7 +1094,16 @@ class CloudVmProvisioningTest extends TestCase
             ->assertJsonPath('servers.0.status_label', 'روشن')
             ->assertJsonPath('servers.0.provisioning_pending', false)
             ->assertJsonPath('servers.0.ssh_ready', true)
-            ->assertJsonPath('servers.0.ssh_label', 'SSH آماده');
+            ->assertJsonPath('servers.0.ssh_label', 'SSH آماده')
+            ->assertJsonPath('servers.0.console_ready', true)
+            ->assertJsonPath('servers.0.console_unavailable_reason', null);
+
+        $owned->update(['provider_metadata' => ['guest_type' => 'lxc']]);
+
+        $this->getJson($this->customerBaseUrl.'/servers/statuses?ids[]='.$owned->uuid)
+            ->assertOk()
+            ->assertJsonPath('servers.0.console_ready', false)
+            ->assertJsonPath('servers.0.console_unavailable_reason', 'کنسول برای این نوع سرور در دسترس نیست.');
     }
 
     public function test_stale_pending_reconciliation_marks_matching_remote_vm_ready(): void

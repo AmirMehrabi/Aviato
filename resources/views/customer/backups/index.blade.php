@@ -51,7 +51,7 @@
                 $running = $vm->backups->whereIn('status', ['queued', 'running'])->isNotEmpty();
                 $readyBackups = $vm->backups->where('status', 'ready');
             @endphp
-            <article class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/60">
+            <article id="server-{{ $vm->uuid }}" tabindex="-1" class="scroll-mt-20 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/60">
                 <div class="flex flex-col gap-4 border-b border-slate-200 px-5 py-5 lg:flex-row lg:items-center lg:justify-between">
                     <div>
                         <div class="flex flex-wrap items-center gap-2">

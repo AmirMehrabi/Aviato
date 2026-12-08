@@ -10,24 +10,10 @@
 @php
     $activeNav = 'servers';
     $hasFilters = filled($filters['search'] ?? null) || filled($filters['status'] ?? null);
-    $serverStatusRows = $serverRows->map(fn ($server) => [
-        'id' => $server['id'],
-        'status' => $server['status'],
-        'status_label' => $server['status_label'],
-        'status_class' => $server['status_class'],
-        'provisioning_label' => $server['provisioning_label'],
-        'provisioning_class' => $server['provisioning_class'],
-        'provisioning_pending' => $server['provisioning_pending'],
-        'action_pending' => $server['provisioning_pending'] || ($server['is_deleting'] && ! $server['delete_failed'] && ! $server['delete_stale']),
-        'is_deleting' => $server['is_deleting'],
-        'delete_failed' => $server['delete_failed'],
-        'delete_stale' => $server['delete_stale'],
-        'is_deleted' => $server['is_deleted'],
-        'ip' => $server['ip'],
-        'ssh_ready' => $server['ssh_ready'],
-        'ssh_label' => $server['ssh_ready'] ? 'SSH آماده' : 'اتصال در انتظار',
-        'ssh_class' => $server['ssh_ready'] ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700',
-    ])->values();
+    $serverStatusRows = $serverRows->map(fn (array $server) => \Illuminate\Support\Arr::only($server, [
+        'id', 'status_label', 'status_class', 'provisioning_label', 'operation_label',
+        'ip', 'ssh_ready', 'console_ready', 'console_unavailable_reason',
+    ]))->values();
     $attentionItems = collect([
         $summary['failed'] > 0 ? ['tone' => 'red', 'text' => $summary['failed'].' ماشین آماده استفاده نشده است؛ وضعیت آن را بررسی کنید.'] : null,
         $summary['delete_failed'] > 0 ? ['tone' => 'red', 'text' => $summary['delete_failed'].' حذف ناموفق مانده است؛ از صفحه همان سرور دوباره تلاش کنید.'] : null,
@@ -92,45 +78,52 @@
             @endforeach
         </section>
 
-        <section class="overflow-hidden rounded-[1.75rem] border border-slate-200 bg-white shadow-sm shadow-slate-200/60">
+        <section aria-labelledby="server-list-heading" class="@container rounded-[1.75rem] border border-slate-200 bg-white shadow-sm shadow-slate-200/60">
             <div class="flex flex-col gap-4 border-b border-slate-200 px-5 py-4 xl:flex-row xl:items-center xl:justify-between">
                 <div>
-                    <h2 class="text-xl font-black text-slate-950">فهرست ماشین ها</h2>
-                    <p class="mt-1 text-sm leading-7 text-slate-500">{{ $servers->total() }} ماشین در این فضا؛ جستجو بر اساس نام، IP یا hostname.</p>
+                    <h2 id="server-list-heading" class="text-xl font-black text-slate-950">فهرست ماشین‌ها</h2>
+                    <p class="mt-1 text-sm leading-7 text-slate-600">
+                        @if ($hasFilters)
+                            {{ $servers->total() }} ماشین مطابق فیلترها از {{ $summary['total'] }} ماشین
+                        @else
+                            {{ $servers->total() }} ماشین در این فضای کاری
+                        @endif
+                    </p>
                 </div>
                 <a href="{{ route('customer.servers.create', [], false) }}" class="inline-flex w-fit justify-center rounded-xl bg-[#0069FF] px-5 py-3 text-sm font-black text-white shadow-sm shadow-[#0069FF]/20 transition hover:bg-[#0050D0]">
                     ساخت ماشین
                 </a>
             </div>
 
-            <form method="GET" class="grid gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4 xl:grid-cols-[minmax(0,1fr)_auto_auto]">
-                <div class="relative">
-                    <svg class="pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="11" cy="11" r="8"/>
-                        <path d="m21 21-4.35-4.35" stroke-linecap="round"/>
-                    </svg>
-                    <input name="search" value="{{ $filters['search'] ?? '' }}" placeholder="جستجو نام، hostname یا IP..." aria-label="جستجوی ماشین ها" class="h-12 w-full rounded-xl border border-slate-200 bg-white pr-11 pl-3 text-sm font-semibold outline-none transition focus:border-[#0069FF] focus:ring-4 focus:ring-[#0069FF]/10">
+            <form method="GET" role="search" aria-label="جستجو و فیلتر ماشین‌ها" class="flex flex-wrap items-end gap-x-4 gap-y-3 border-b border-slate-200 bg-slate-50 px-4 py-4 sm:px-5">
+                <div class="w-full min-w-0 flex-1 basis-64">
+                    <label for="server-search" class="mb-1.5 block text-sm font-bold text-slate-700">نام، نام میزبان یا آدرس IP</label>
+                    <input type="search" id="server-search" name="search" value="{{ $filters['search'] ?? '' }}" dir="auto" class="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
                 </div>
-                <div class="flex flex-wrap gap-2">
-                    @foreach ([
-                        '' => 'همه',
-                        'running' => 'روشن',
-                        'stopped' => 'خاموش',
-                        'suspended' => 'تعلیق',
-                        'deleting' => 'در حال حذف',
-                    ] as $value => $label)
-                        <label class="cursor-pointer">
-                            <input type="radio" name="status" value="{{ $value }}" class="peer sr-only" @checked(($filters['status'] ?? '') === $value)>
-                            <span class="inline-flex h-12 items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-black text-slate-600 transition peer-checked:border-[#0069FF] peer-checked:bg-[#EBF3FF] peer-checked:text-[#0069FF] hover:border-[#B8D6FF]">
-                                {{ $label }}
-                            </span>
-                        </label>
-                    @endforeach
-                </div>
-                <div class="flex gap-2">
-                    <button class="inline-flex h-12 flex-1 items-center justify-center rounded-xl bg-slate-950 px-5 text-sm font-black text-white transition hover:bg-[#0069FF] xl:flex-none">اعمال فیلتر</button>
+                <fieldset class="min-w-0">
+                    <legend class="mb-1.5 text-sm font-bold text-slate-700">وضعیت</legend>
+                    <div class="flex flex-wrap gap-1.5">
+                        @foreach ([
+                            '' => 'همه',
+                            'running' => 'روشن',
+                            'stopped' => 'خاموش',
+                            'suspended' => 'تعلیق',
+                            'deleting' => 'در حال حذف',
+                        ] as $value => $label)
+                            <label class="cursor-pointer">
+                                <input type="radio" name="status" value="{{ $value }}" class="peer sr-only" @checked(($filters['status'] ?? '') === $value)>
+                                <span class="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:border-blue-600 peer-checked:border-blue-700 peer-checked:bg-blue-50 peer-checked:text-blue-800 peer-checked:[&>svg]:visible peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-700">
+                                    <svg class="invisible size-3.5 shrink-0" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8 3 3 7-7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                    {{ $label }}
+                                </span>
+                            </label>
+                        @endforeach
+                    </div>
+                </fieldset>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="submit" class="inline-flex min-h-11 items-center justify-center rounded-lg bg-slate-950 px-4 text-sm font-bold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">اعمال فیلتر</button>
                     @if ($hasFilters)
-                        <a href="{{ route('customer.servers.index', [], false) }}" class="inline-flex h-12 flex-1 items-center justify-center rounded-xl border border-slate-200 bg-white px-5 text-sm font-black text-slate-700 transition hover:bg-slate-50 xl:flex-none">پاک کردن</a>
+                        <a href="{{ route('customer.servers.index', [], false) }}" class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">پاک کردن</a>
                     @endif
                 </div>
             </form>
@@ -154,95 +147,63 @@
                     @endif
                 </div>
             @else
-                <div class="grid gap-4 p-5 lg:grid-cols-2 2xl:grid-cols-3">
+                <table aria-labelledby="server-list-heading" class="hidden w-full table-fixed border-collapse text-start text-sm @min-[55rem]:table">
+                    <thead class="border-b border-slate-200 bg-slate-50 text-slate-700">
+                        <tr class="text-start [&>th]:px-3 [&>th]:py-3 [&>th]:text-start">
+                            <th scope="col" class="w-[19%]">سرور</th>
+                            <th scope="col" class="w-[15%]">وضعیت</th>
+                            <th scope="col" class="w-[17%]">آدرس IP</th>
+                            <th scope="col" class="w-[12%]">موقعیت</th>
+                            <th scope="col" class="w-[16%]">منابع</th>
+                            <th scope="col" class="w-[21%]">عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-200">
+                        @foreach ($serverRows as $server)
+                            <tr class="focus-within:bg-blue-50/40 [&>td]:px-3 [&>td]:py-3 [&>td]:align-top">
+                                <th scope="row" class="px-3 py-3 text-start align-top font-normal">
+                                    @include('customer.servers.partials.list-name')
+                                </th>
+                                <td>@include('customer.servers.partials.list-status')</td>
+                                <td>@include('customer.servers.partials.list-address')</td>
+                                <td class="text-slate-700 [overflow-wrap:anywhere]"><bdi>{{ $server['location'] }}</bdi></td>
+                                <td class="text-slate-700 [overflow-wrap:anywhere]"><bdi dir="ltr">{{ $server['resources'] }}</bdi></td>
+                                <td>@include('customer.servers.partials.list-actions')</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+
+                <ul role="list" aria-labelledby="server-list-heading" class="divide-y divide-slate-200 @min-[55rem]:hidden">
                     @foreach ($serverRows as $server)
-                        <article class="rounded-2xl border border-slate-200 bg-white p-4 transition hover:border-[#B8D6FF] hover:shadow-lg hover:shadow-[#0069FF]/10">
-                            <div class="flex items-start justify-between gap-3">
+                        <li class="space-y-3 px-4 py-4 sm:px-5">
+                            <div class="flex flex-wrap items-start gap-x-4 gap-y-2">
+                                <div class="min-w-0 flex-1 basis-36">
+                                    @include('customer.servers.partials.list-name', ['useHeading' => true])
+                                </div>
+                                @include('customer.servers.partials.list-status')
+                            </div>
+                            <dl class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-700">
                                 <div class="min-w-0">
-                                    <a href="{{ $server['show_url'] }}" class="block truncate text-lg font-black text-slate-950 transition hover:text-[#0069FF]" dir="ltr">{{ $server['name'] }}</a>
-                                    <p class="mt-1 truncate text-xs font-bold text-slate-500" dir="ltr">{{ $server['hostname'] }}</p>
+                                    <dt class="text-xs font-bold text-slate-600">آدرس IP</dt>
+                                    <dd class="mt-0.5">@include('customer.servers.partials.list-address')</dd>
                                 </div>
-                                <div class="flex shrink-0 flex-col items-end gap-2">
-                                    <span class="inline-flex items-center gap-2 rounded-xl px-2.5 py-1 text-xs font-black" :class="server(@js($server['id'])).status_class">
-                                        <span x-show="server(@js($server['id'])).is_deleting" class="size-3 animate-spin rounded-full border-2 border-amber-500/30 border-t-amber-600"></span>
-                                        <span x-text="server(@js($server['id'])).status_label">{{ $server['status_label'] }}</span>
-                                    </span>
-                                    <span class="inline-flex items-center gap-2 rounded-xl px-2.5 py-1 text-xs font-black" :class="server(@js($server['id'])).provisioning_class">
-                                        <span x-show="server(@js($server['id'])).provisioning_pending" class="size-3 animate-spin rounded-full border-2 border-[#0069FF]/30 border-t-[#0069FF]"></span>
-                                        <span x-text="server(@js($server['id'])).provisioning_label">{{ $server['provisioning_label'] }}</span>
-                                    </span>
+                                <div class="min-w-0">
+                                    <dt class="text-xs font-bold text-slate-600">موقعیت</dt>
+                                    <dd class="mt-0.5 [overflow-wrap:anywhere]"><bdi>{{ $server['location'] }}</bdi></dd>
                                 </div>
-                            </div>
-
-                            <p class="mt-3 text-sm font-bold text-blue-700" x-show="server(@js($server['id'])).operation_label" x-text="server(@js($server['id'])).operation_label">{{ $server['operation_label'] }}</p>
-                            <div class="mt-4 rounded-2xl bg-slate-50 p-4">
-                                <div class="flex items-center justify-between gap-3">
-                                    <div class="min-w-0">
-                                        <p class="text-xs font-black text-slate-500">IP Address</p>
-                                        <p class="mt-1 truncate text-base font-black text-slate-950" dir="ltr" x-text="server(@js($server['id'])).ip">{{ $server['ip'] }}</p>
-                                    </div>
-                                    <span class="rounded-xl px-3 py-1.5 text-xs font-black" :class="server(@js($server['id'])).ssh_class" x-text="server(@js($server['id'])).ssh_label">{{ $server['ssh_ready'] ? 'SSH آماده' : 'اتصال در انتظار' }}</span>
+                                <div class="min-w-0">
+                                    <dt class="text-xs font-bold text-slate-600">منابع</dt>
+                                    <dd class="mt-0.5 [overflow-wrap:anywhere]"><bdi dir="ltr">{{ $server['resources'] }}</bdi></dd>
                                 </div>
-                            </div>
-
-                            <div class="mt-4 grid grid-cols-3 gap-2 text-center">
-                                @foreach ([
-                                    ['label' => 'CPU', 'value' => $server['cpu_cores'].' هسته'],
-                                    ['label' => 'RAM', 'value' => $server['ram_gb'].' گیگ'],
-                                    ['label' => 'دیسک', 'value' => $server['disk_gb'].' گیگ'],
-                                ] as $resource)
-                                    <div class="rounded-xl border border-slate-100 bg-white px-2 py-3">
-                                        <p class="text-[11px] font-black text-slate-400">{{ $resource['label'] }}</p>
-                                        <p class="mt-1 text-sm font-black text-slate-950">{{ $resource['value'] }}</p>
-                                    </div>
-                                @endforeach
-                            </div>
-
-                            <div class="mt-4 space-y-3 border-t border-slate-100 pt-4 text-sm">
-                                <div class="flex items-center justify-between gap-3">
-                                    <span class="font-bold text-slate-500">موقعیت</span>
-                                    <span class="truncate font-black text-slate-950">{{ $server['location'] }}</span>
-                                </div>
-                                <div class="flex items-center justify-between gap-3">
-                                    <span class="font-bold text-slate-500">سیستم عامل</span>
-                                    <span class="truncate font-black text-slate-950">{{ $server['image'] }}</span>
-                                </div>
-                                <div class="flex items-center justify-between gap-3">
-                                    <span class="font-bold text-slate-500">پلن</span>
-                                    <span class="truncate font-black text-slate-950">{{ $server['plan'] }}</span>
-                                </div>
-                                <div class="flex items-center justify-between gap-3">
-                                    <span class="font-bold text-slate-500">برآورد ماهانه</span>
-                                    <span class="font-black text-slate-950">{{ $server['is_deleting'] ? 'متوقف شده' : $wallets->format($server['monthly_cost']) }}</span>
-                                </div>
-                                @if ($server['extra_disk_count'] > 0)
-                                    <div class="flex items-center justify-between gap-3">
-                                        <span class="font-bold text-slate-500">دیسک اضافه</span>
-                                        <span class="font-black text-slate-950">{{ $server['extra_disk_count'] }} عدد · +{{ $wallets->format($server['extra_disk_monthly_cost']) }}</span>
-                                    </div>
-                                @endif
-                                <div class="flex items-center justify-between gap-3">
-                                    <span class="font-bold text-slate-500">محاسبه</span>
-                                    <span class="font-black text-slate-950">{{ $server['billing_hint'] }}</span>
-                                </div>
-                            </div>
-
-                            <div class="mt-5 grid grid-cols-2 gap-2 xl:grid-cols-4">
-                                <a href="{{ $server['show_url'] }}" class="inline-flex justify-center rounded-xl bg-slate-950 px-3 py-2.5 text-xs font-black text-white transition hover:bg-[#0069FF]">جزئیات و اتصال</a>
-                                @if ($server['console_ready'])
-                                    <a href="{{ $server['console_url'] }}" class="inline-flex justify-center rounded-xl bg-[#0069FF] px-3 py-2.5 text-xs font-black text-white transition hover:bg-[#0050D0]">کنسول</a>
-                                @else
-                                    <span class="inline-flex cursor-not-allowed justify-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-black text-slate-400">کنسول</span>
-                                @endif
-                                <a href="{{ $server['monitoring_url'] }}" class="inline-flex justify-center rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-black text-slate-700 transition hover:border-[#B8D6FF] hover:bg-[#EBF3FF] hover:text-[#0069FF]">مانیتورینگ</a>
-                                <a href="{{ $server['backup_url'] }}" class="inline-flex justify-center rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-black text-slate-700 transition hover:border-[#B8D6FF] hover:bg-[#EBF3FF] hover:text-[#0069FF]">بکاپ</a>
-                            </div>
-                        </article>
+                            </dl>
+                            @include('customer.servers.partials.list-actions')
+                        </li>
                     @endforeach
-                </div>
+                </ul>
 
                 @if ($servers->hasPages())
-                    <div class="mt-4 border-t-2 border-[#B8D6FF] bg-[#EBF3FF] px-5 py-5">
+                    <div class="rounded-b-[1.75rem] border-t border-slate-200 bg-slate-50 px-5 py-5">
                         {{ $servers->links('customer.servers.partials.pagination') }}
                     </div>
                 @endif

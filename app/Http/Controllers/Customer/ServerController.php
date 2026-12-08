@@ -89,7 +89,7 @@ class ServerController extends Controller
         ]);
 
         $servers = $this->projects->visibleVms($activeProject, $customer)
-            ->with(['bundle', 'disks', 'proxmoxServer', 'infrastructureLocation', 'cloudImage'])
+            ->with(['proxmoxServer', 'infrastructureLocation'])
             ->when($filters['status'] ?? null, fn ($query, string $status) => $query->where('status', $status))
             ->when($filters['search'] ?? null, function ($query, string $search): void {
                 $query->where(function ($query) use ($search): void {
@@ -126,39 +126,19 @@ class ServerController extends Controller
                 'hostname' => $server->hostname ?: '-',
                 'ip' => $server->ip_address ?: 'بدون IP',
                 'location' => $server->infrastructureLocation?->name ?: ($server->proxmoxServer?->name ?: 'local'),
-                'plan' => $server->bundle?->name ?: 'Custom',
-                'image' => $server->cloudImage?->name ?: 'Image نامشخص',
-                'resources' => sprintf('%d CPU / %dGB RAM / %dGB Disk', $server->cpu_cores, $server->ram_gb, $server->disk_gb),
-                'cpu_cores' => $server->cpu_cores,
-                'ram_gb' => $server->ram_gb,
-                'disk_gb' => $server->disk_gb,
-                'extra_disk_count' => $server->disks->where('status', 'ready')->count(),
-                'extra_disk_monthly_cost' => $server->disks->where('status', 'ready')->sum(fn ($disk): int => (int) round($this->billing->extraDiskHourly($disk) * ResourceRate::hoursPerMonth())),
-                'monthly_cost' => $server->isLifecycleLocked()
-                    ? 0
-                    : ($server->isRunning()
-                        ? $this->billing->estimateMonthly($server)
-                        : $this->billing->estimateStoppedMonthly($server))
-                        + $server->disks->where('status', 'ready')->sum(fn ($disk): int => (int) round($this->billing->extraDiskHourly($disk) * ResourceRate::hoursPerMonth())),
-                'billing_hint' => $server->isRunning() ? 'CPU/RAM فعال' : 'دیسک و IP پایدار',
+                'resources' => sprintf('%d CPU / %d GB RAM / %d GB Disk', $server->cpu_cores, $server->ram_gb, $server->disk_gb),
                 'status' => $server->status,
                 'status_label' => $server->customerStatusLabel(),
                 'operation_label' => ($operation = $server->operations()->whereNotNull('active_vm_id')->first()) ? $operation->label().' · '.$operation->customerStatus() : null,
                 'status_class' => $this->statusClass($server->status),
                 'provisioning_label' => $this->provisioningLabelForVm($server),
-                'provisioning_class' => $this->provisioningClass($server->provisioning_status),
-                'provisioning_pending' => $server->provisioning_status === VirtualMachine::PROVISION_PENDING,
-                'is_deleting' => $server->isDeleting(),
-                'delete_failed' => $server->isDeleting() && $server->delete_failed_at !== null,
-                'delete_stale' => $server->deleteAttemptIsStale(),
-                'is_deleted' => $server->isDeleted(),
-                'is_locked' => $server->isActionLocked(),
                 'ssh_ready' => $server->ip_address && $server->provisioning_status === VirtualMachine::PROVISION_READY,
-                'console_ready' => $server->isProxmox() && ! $server->isLxc() && $server->proxmoxServer && $server->node && $server->vmid && $server->provisioning_status === VirtualMachine::PROVISION_READY && ! $server->isActionLocked(),
+                'console_ready' => ($consoleUnavailableReason = $this->consoleUnavailableReason($server)) === null,
+                'console_unavailable_reason' => $consoleUnavailableReason,
                 'show_url' => route('customer.servers.show', $server, false),
                 'console_url' => route('customer.servers.console.show', $server, false),
                 'monitoring_url' => route('customer.monitoring.index', ['server' => $server->uuid], false),
-                'backup_url' => route('customer.backups.index', [], false),
+                'backup_url' => route('customer.backups.index', [], false).'#server-'.$server->uuid,
             ])->values(),
             'filters' => $filters,
             'billing' => $this->billing,
@@ -204,6 +184,7 @@ class ServerController extends Controller
                 'proxmox_server_id',
                 'infrastructure_location_id',
                 'provider',
+                'provider_metadata',
                 'remote_id',
                 'cloud_image_id',
                 'vmid',
@@ -251,7 +232,8 @@ class ServerController extends Controller
                 'hostname' => $server->hostname ?: 'hostname-not-set',
                 'login_username' => $server->login_username ?: '-',
                 'has_password' => filled($server->getRawOriginal('login_password')) || filled($server->login_password_hash),
-                'console_ready' => $server->isProxmox() && ! $server->isLxc() && $server->proxmoxServer && $server->node && $server->vmid && $server->provisioning_status === VirtualMachine::PROVISION_READY && ! $server->isActionLocked(),
+                'console_ready' => ($consoleUnavailableReason = $this->consoleUnavailableReason($server)) === null,
+                'console_unavailable_reason' => $consoleUnavailableReason,
                 'ssh_command' => $server->ip_address ? 'ssh '.($server->login_username ?: 'root').'@'.$server->ip_address : null,
                 'updated_at' => $server->updated_at?->toISOString(),
             ])->values(),
@@ -1188,6 +1170,17 @@ class ServerController extends Controller
             VirtualMachine::PROVISION_FAILED => 'bg-red-50 text-red-600',
             VirtualMachine::PROVISION_PENDING => 'bg-blue-50 text-[#0069FF]',
             default => 'bg-slate-100 text-slate-600',
+        };
+    }
+
+    private function consoleUnavailableReason(VirtualMachine $server): ?string
+    {
+        return match (true) {
+            ! $server->isProxmox(), $server->isLxc() => 'کنسول برای این نوع سرور در دسترس نیست.',
+            $server->provisioning_status !== VirtualMachine::PROVISION_READY => 'سرور برای اتصال به کنسول آماده نیست.',
+            ! $server->proxmoxServer || ! $server->node || ! $server->vmid => 'اتصال کنسول برای این سرور تنظیم نشده است.',
+            $server->isActionLocked() => 'عملیات جاری مانع اتصال به کنسول است.',
+            default => null,
         };
     }
 
