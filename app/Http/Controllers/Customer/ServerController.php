@@ -77,6 +77,7 @@ class ServerController extends Controller
         $customer = $request->user('customer');
         $activeProject = $this->projects->activeProject($request, $customer);
         abort_unless($this->projects->canViewVms($activeProject, $customer), 404);
+        $canViewBilling = $this->projects->canViewBilling($activeProject, $customer);
         $wallet = $this->wallets->walletFor($customer);
         $filters = $request->validate([
             'search' => ['nullable', 'string', 'max:255'],
@@ -89,7 +90,7 @@ class ServerController extends Controller
         ]);
 
         $servers = $this->projects->visibleVms($activeProject, $customer)
-            ->with(['proxmoxServer', 'infrastructureLocation'])
+            ->with(['proxmoxServer', 'infrastructureLocation', 'bundle', 'cloudImage'])
             ->when($filters['status'] ?? null, fn ($query, string $status) => $query->where('status', $status))
             ->when($filters['search'] ?? null, function ($query, string $search): void {
                 $query->where(function ($query) use ($search): void {
@@ -104,12 +105,16 @@ class ServerController extends Controller
             ->withQueryString();
 
         $summarySource = $this->projects->visibleVms($activeProject, $customer)->with(['bundle', 'disks', 'infrastructureLocation'])->get();
-        $monthlySpend = $summarySource
-            ->reject(fn (VirtualMachine $vm): bool => $vm->isLifecycleLocked())
-            ->sum(fn (VirtualMachine $vm): int => ($vm->isRunning()
-                ? $this->billing->estimateMonthly($vm)
-                : $this->billing->estimateStoppedMonthly($vm))
-                + $vm->disks->where('status', 'ready')->sum(fn ($disk): int => (int) round($this->billing->extraDiskHourly($disk) * ResourceRate::hoursPerMonth())));
+        $monthlyEstimates = $canViewBilling
+            ? $summarySource->mapWithKeys(fn (VirtualMachine $vm): array => [$vm->id => $vm->isLifecycleLocked()
+                ? 0
+                : ($vm->isRunning() ? $this->billing->estimateMonthly($vm) : $this->billing->estimateStoppedMonthly($vm))
+                    + $vm->disks->where('status', 'ready')->sum(fn ($disk): int => (int) round($this->billing->extraDiskHourly($disk) * ResourceRate::hoursPerMonth())),
+            ])
+            : collect();
+        $extraDiskCounts = $summarySource->mapWithKeys(fn (VirtualMachine $vm): array => [
+            $vm->id => $vm->disks->where('status', 'ready')->count(),
+        ]);
 
         return view('customer.servers.index', [
             'customer' => $customer,
@@ -118,6 +123,7 @@ class ServerController extends Controller
             'projects' => $this->projects->projectsFor($customer),
             'wallet' => $wallet,
             'wallets' => $this->wallets,
+            'canViewBilling' => $canViewBilling,
             'servers' => $servers,
             'serverRows' => $servers->getCollection()->map(fn (VirtualMachine $server): array => [
                 'id' => $server->uuid,
@@ -127,11 +133,21 @@ class ServerController extends Controller
                 'ip' => $server->ip_address ?: 'بدون IP',
                 'location' => $server->infrastructureLocation?->name ?: ($server->proxmoxServer?->name ?: 'local'),
                 'resources' => sprintf('%d CPU / %d GB RAM / %d GB Disk', $server->cpu_cores, $server->ram_gb, $server->disk_gb),
+                'cpu' => $server->cpu_cores,
+                'ram' => $server->ram_gb,
+                'disk' => $server->disk_gb,
+                'extra_disks' => $extraDiskCounts->get($server->id, 0),
+                'image' => $server->cloudImage?->name,
+                'plan' => $server->bundle?->name,
+                'monthly_estimate' => $monthlyEstimates->get($server->id),
+                'billing_url' => $canViewBilling ? route('customer.servers.tab', [$server, 'tab' => 'billing'], false) : null,
                 'status' => $server->status,
                 'status_label' => $server->customerStatusLabel(),
                 'operation_label' => ($operation = $server->operations()->whereNotNull('active_vm_id')->first()) ? $operation->label().' · '.$operation->customerStatus() : null,
                 'status_class' => $this->statusClass($server->status),
                 'provisioning_label' => $this->provisioningLabelForVm($server),
+                'provisioning_status' => $server->provisioning_status,
+                'provisioning_class' => $this->provisioningClass($server->provisioning_status),
                 'ssh_ready' => $server->ip_address && $server->provisioning_status === VirtualMachine::PROVISION_READY,
                 'console_ready' => ($consoleUnavailableReason = $this->consoleUnavailableReason($server)) === null,
                 'console_unavailable_reason' => $consoleUnavailableReason,
@@ -157,7 +173,7 @@ class ServerController extends Controller
                     ->whereNotNull('delete_failed_at')
                     ->count(),
                 'delete_stale' => $summarySource->filter->deleteAttemptIsStale()->count(),
-                'monthly_spend' => $monthlySpend,
+                'monthly_spend' => $monthlyEstimates->sum(),
             ],
             'invoiceCount' => $customer->invoices()->count(),
         ]);
@@ -216,6 +232,7 @@ class ServerController extends Controller
                 'operation_updated_at' => $operation?->updated_at?->toISOString(),
                 'status_class' => $this->statusClass($server->status),
                 'provisioning_label' => $this->provisioningLabelForVm($server),
+                'provisioning_status' => $server->provisioning_status,
                 'provisioning_class' => $this->provisioningClass($server->provisioning_status),
                 'provisioning_pending' => $server->provisioning_status === VirtualMachine::PROVISION_PENDING,
                 'password_reset_status' => $server->password_reset_status,

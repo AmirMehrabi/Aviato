@@ -9,9 +9,18 @@
 
 @php
     $activeNav = 'servers';
-    $hasFilters = filled($filters['search'] ?? null) || filled($filters['status'] ?? null);
+    $selectedStatus = $filters['status'] ?? '';
+    $hasFilters = filled($filters['search'] ?? null) || $selectedStatus !== '';
+    $statusOptions = [
+        '' => 'همه',
+        'running' => 'روشن',
+        'stopped' => 'خاموش',
+        'suspended' => 'تعلیق',
+        'deleting' => 'در حال حذف',
+    ];
     $serverStatusRows = $serverRows->map(fn (array $server) => \Illuminate\Support\Arr::only($server, [
-        'id', 'status_label', 'status_class', 'provisioning_label', 'operation_label',
+        'id', 'status', 'status_label', 'status_class', 'provisioning_label', 'provisioning_status',
+        'provisioning_class', 'operation_label',
         'ip', 'ssh_ready', 'console_ready', 'console_unavailable_reason',
     ]))->values();
     $attentionItems = collect([
@@ -62,24 +71,31 @@
             </section>
         @endif
 
-        <section class="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        <dl aria-label="خلاصه ماشین‌های فضای کاری" class="flex flex-wrap gap-x-6 gap-y-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm shadow-slate-200/40 sm:px-5">
             @foreach ([
-                ['label' => 'کل ماشین ها', 'value' => $summary['total'], 'hint' => 'همه ماشین های این فضا', 'tone' => 'text-slate-950'],
-                ['label' => 'روشن', 'value' => $summary['running'], 'hint' => 'CPU/RAM فعال', 'tone' => 'text-[#0069FF]'],
-                ['label' => 'خاموش', 'value' => $summary['stopped'], 'hint' => 'دیسک و IP همچنان هزینه دارند', 'tone' => 'text-slate-950'],
-                ['label' => 'در حال آماده سازی', 'value' => $summary['pending'], 'hint' => 'تا تکمیل، SSH فعال نیست', 'tone' => $summary['pending'] > 0 ? 'text-[#0069FF]' : 'text-slate-950'],
-                ['label' => 'برآورد ماهانه', 'value' => $wallets->format($summary['monthly_spend']), 'hint' => 'بر اساس وضعیت و دیسک های فعال', 'tone' => 'text-emerald-700'],
+                ['label' => 'کل ماشین‌ها', 'value' => $summary['total'], 'dot' => 'bg-blue-600'],
+                ['label' => 'روشن', 'value' => $summary['running'], 'dot' => 'bg-emerald-500'],
+                ['label' => 'خاموش', 'value' => $summary['stopped'], 'dot' => 'bg-slate-400'],
+                ['label' => 'در حال آماده‌سازی', 'value' => $summary['pending'], 'dot' => 'bg-amber-500'],
             ] as $metric)
-                <article class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-200/60">
-                    <p class="text-xs font-black text-slate-500">{{ $metric['label'] }}</p>
-                    <p class="mt-2 truncate text-2xl font-black {{ $metric['tone'] }}">{{ $metric['value'] }}</p>
-                    <p class="mt-1 truncate text-xs font-bold text-slate-400">{{ $metric['hint'] }}</p>
-                </article>
+                <div class="flex items-center gap-1.5">
+                    <dt class="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                        <span class="size-2 rounded-full {{ $metric['dot'] }}" aria-hidden="true"></span>
+                        {{ $metric['label'] }}
+                    </dt>
+                    <dd class="font-black tabular-nums text-slate-950">{{ $metric['value'] }}</dd>
+                </div>
             @endforeach
-        </section>
+            @if ($canViewBilling)
+                <div class="flex flex-wrap items-baseline gap-1.5 sm:ms-auto">
+                    <dt class="text-xs font-semibold text-slate-600">برآورد ماهانه فضای کاری</dt>
+                    <dd class="font-black text-slate-950"><bdi>{{ $wallets->format($summary['monthly_spend']) }}</bdi></dd>
+                </div>
+            @endif
+        </dl>
 
-        <section aria-labelledby="server-list-heading" class="@container rounded-[1.75rem] border border-slate-200 bg-white shadow-sm shadow-slate-200/60">
-            <div class="flex flex-col gap-4 border-b border-slate-200 px-5 py-4 xl:flex-row xl:items-center xl:justify-between">
+        <section aria-labelledby="server-list-heading" class="@container space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 id="server-list-heading" class="text-xl font-black text-slate-950">فهرست ماشین‌ها</h2>
                     <p class="mt-1 text-sm leading-7 text-slate-600">
@@ -95,7 +111,9 @@
                 </a>
             </div>
 
-            <form method="GET" role="search" aria-label="جستجو و فیلتر ماشین‌ها" class="flex flex-wrap items-end gap-x-4 gap-y-3 border-b border-slate-200 bg-slate-50 px-4 py-4 sm:px-5">
+            @include('customer.servers.partials.mobile-filters')
+
+            <form method="GET" role="search" aria-label="جستجو و فیلتر ماشین‌ها" class="hidden flex-wrap @min-[44rem]:flex items-end gap-x-4 gap-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
                 <div class="w-full min-w-0 flex-1 basis-64">
                     <label for="server-search" class="mb-1.5 block text-sm font-bold text-slate-700">نام، نام میزبان یا آدرس IP</label>
                     <input type="search" id="server-search" name="search" value="{{ $filters['search'] ?? '' }}" dir="auto" class="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
@@ -103,15 +121,9 @@
                 <fieldset class="min-w-0">
                     <legend class="mb-1.5 text-sm font-bold text-slate-700">وضعیت</legend>
                     <div class="flex flex-wrap gap-1.5">
-                        @foreach ([
-                            '' => 'همه',
-                            'running' => 'روشن',
-                            'stopped' => 'خاموش',
-                            'suspended' => 'تعلیق',
-                            'deleting' => 'در حال حذف',
-                        ] as $value => $label)
+                        @foreach ($statusOptions as $value => $label)
                             <label class="cursor-pointer">
-                                <input type="radio" name="status" value="{{ $value }}" class="peer sr-only" @checked(($filters['status'] ?? '') === $value)>
+                                <input type="radio" name="status" value="{{ $value }}" class="peer sr-only" @checked($selectedStatus === $value)>
                                 <span class="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:border-blue-600 peer-checked:border-blue-700 peer-checked:bg-blue-50 peer-checked:text-blue-800 peer-checked:[&>svg]:visible peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-700">
                                     <svg class="invisible size-3.5 shrink-0" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8 3 3 7-7" stroke-linecap="round" stroke-linejoin="round"/></svg>
                                     {{ $label }}
@@ -129,7 +141,7 @@
             </form>
 
             @if ($serverRows->isEmpty())
-                <div class="px-5 py-14 text-center">
+                <div class="rounded-2xl border border-slate-200 bg-white px-5 py-14 text-center">
                     @if ($summary['total'] === 0)
                         <div class="mx-auto grid size-20 place-items-center rounded-3xl bg-[#EBF3FF] text-[#0069FF]">
                             <svg class="size-10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -147,63 +159,16 @@
                     @endif
                 </div>
             @else
-                <table aria-labelledby="server-list-heading" class="hidden w-full table-fixed border-collapse text-start text-sm @min-[55rem]:table">
-                    <thead class="border-b border-slate-200 bg-slate-50 text-slate-700">
-                        <tr class="text-start [&>th]:px-3 [&>th]:py-3 [&>th]:text-start">
-                            <th scope="col" class="w-[19%]">سرور</th>
-                            <th scope="col" class="w-[15%]">وضعیت</th>
-                            <th scope="col" class="w-[17%]">آدرس IP</th>
-                            <th scope="col" class="w-[12%]">موقعیت</th>
-                            <th scope="col" class="w-[16%]">منابع</th>
-                            <th scope="col" class="w-[21%]">عملیات</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-200">
-                        @foreach ($serverRows as $server)
-                            <tr class="focus-within:bg-blue-50/40 [&>td]:px-3 [&>td]:py-3 [&>td]:align-top">
-                                <th scope="row" class="px-3 py-3 text-start align-top font-normal">
-                                    @include('customer.servers.partials.list-name')
-                                </th>
-                                <td>@include('customer.servers.partials.list-status')</td>
-                                <td>@include('customer.servers.partials.list-address')</td>
-                                <td class="text-slate-700 [overflow-wrap:anywhere]"><bdi>{{ $server['location'] }}</bdi></td>
-                                <td class="text-slate-700 [overflow-wrap:anywhere]"><bdi dir="ltr">{{ $server['resources'] }}</bdi></td>
-                                <td>@include('customer.servers.partials.list-actions')</td>
-                            </tr>
-                        @endforeach
-                    </tbody>
-                </table>
-
-                <ul role="list" aria-labelledby="server-list-heading" class="divide-y divide-slate-200 @min-[55rem]:hidden">
+                <ul role="list" aria-labelledby="server-list-heading" class="space-y-2.5">
                     @foreach ($serverRows as $server)
-                        <li class="space-y-3 px-4 py-4 sm:px-5">
-                            <div class="flex flex-wrap items-start gap-x-4 gap-y-2">
-                                <div class="min-w-0 flex-1 basis-36">
-                                    @include('customer.servers.partials.list-name', ['useHeading' => true])
-                                </div>
-                                @include('customer.servers.partials.list-status')
-                            </div>
-                            <dl class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-700">
-                                <div class="min-w-0">
-                                    <dt class="text-xs font-bold text-slate-600">آدرس IP</dt>
-                                    <dd class="mt-0.5">@include('customer.servers.partials.list-address')</dd>
-                                </div>
-                                <div class="min-w-0">
-                                    <dt class="text-xs font-bold text-slate-600">موقعیت</dt>
-                                    <dd class="mt-0.5 [overflow-wrap:anywhere]"><bdi>{{ $server['location'] }}</bdi></dd>
-                                </div>
-                                <div class="min-w-0">
-                                    <dt class="text-xs font-bold text-slate-600">منابع</dt>
-                                    <dd class="mt-0.5 [overflow-wrap:anywhere]"><bdi dir="ltr">{{ $server['resources'] }}</bdi></dd>
-                                </div>
-                            </dl>
-                            @include('customer.servers.partials.list-actions')
+                        <li>
+                            @include('customer.servers.partials.list-row')
                         </li>
                     @endforeach
                 </ul>
 
                 @if ($servers->hasPages())
-                    <div class="rounded-b-[1.75rem] border-t border-slate-200 bg-slate-50 px-5 py-5">
+                    <div class="rounded-2xl border border-slate-200 bg-slate-50 p-5">
                         {{ $servers->links('customer.servers.partials.pagination') }}
                     </div>
                 @endif

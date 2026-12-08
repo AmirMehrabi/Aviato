@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Customer;
 use App\Models\ProjectMember;
 use App\Models\VirtualMachine;
+use App\Services\ProjectAccessService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -111,22 +112,47 @@ class CustomerVmDisplayNameTest extends TestCase
         $otherVm = $this->createVm($other);
         $otherVm->update(['display_name' => 'Production Secret']);
 
-        $this->actingAs($owner, 'customer')->get($this->base.'/servers?search=Production')
+        $this->actingAs($owner, 'customer')->get($this->base.'/servers?search=Production&status=running')
             ->assertOk()->assertViewHas('servers', fn ($servers) => $servers->count() === 1 && $servers->first()->id === $vm->id)
             ->assertSee('Production Database')
             ->assertDontSee('Production Secret')
             ->assertSee('1 ماشین مطابق فیلترها از 1 ماشین')
-            ->assertSee('<th scope="row"', false)
+            ->assertSee('<h3 class="min-w-0 text-sm font-black', false)
+            ->assertDontSee('<table', false)
+            ->assertSee('برآورد ماهانه فضای کاری')
+            ->assertSee('دیسک')
             ->assertSee('role="list" aria-labelledby="server-list-heading"', false)
             ->assertSee('label for="server-search"', false)
+            ->assertSee('label for="mobile-server-search"', false)
+            ->assertSee('id="mobile-server-status" name="status"', false)
+            ->assertSee('<option value="running" selected>روشن', false)
+            ->assertSee('وضعیت: روشن')
             ->assertSee('aria-label="کنسول سرور Production Database"', false)
             ->assertSee('aria-disabled="true" tabindex="-1"', false)
             ->assertSee('اتصال کنسول برای این سرور تنظیم نشده است.')
             ->assertSee('/backups#server-'.$vm->uuid, false);
 
+        $this->get($this->base.'/servers?search=Production&status=stopped')
+            ->assertOk()
+            ->assertSee('0 ماشین مطابق فیلترها از 1 ماشین')
+            ->assertSee('<option value="stopped" selected>خاموش', false);
+
         $this->get($this->base.'/backups')
             ->assertOk()
             ->assertSee('id="server-'.$vm->uuid.'"', false);
+
+        $member = Customer::factory()->create();
+        $project = $owner->ensureDefaultProject();
+        $project->members()->create(['customer_id' => $member->id, 'role' => ProjectMember::ROLE_MEMBER]);
+        $vm->update(['created_by_customer_id' => $member->id]);
+
+        $this->actingAs($member, 'customer')
+            ->withSession([ProjectAccessService::SESSION_KEY => $project->id])
+            ->get($this->base.'/servers')
+            ->assertOk()
+            ->assertSee('Production Database')
+            ->assertDontSee('برآورد ماهانه')
+            ->assertDontSee('/servers/'.$vm->uuid.'/billing', false);
     }
 
     private function createVm(Customer $owner): VirtualMachine
