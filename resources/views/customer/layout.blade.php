@@ -41,6 +41,15 @@
         $walletIsLocked = (bool) $sidebarWallet->is_locked;
         $workspaceWalletRisks = app(\App\Services\WorkspaceWalletRiskService::class)->forProjects($projects, $customer);
         $activeWalletRisk = $workspaceWalletRisks[$activeProject->id] ?? null;
+        $walletStatus = match (true) {
+            $walletIsLocked => 'قفل شده',
+            $walletIsOverdrawn => 'موجودی منفی',
+            $walletIsDepleted => 'موجودی تمام شده',
+            default => $activeWalletRisk['label'] ?? null,
+        };
+        $walletStatusColor = $walletIsLocked || $walletIsOverdrawn || ($activeWalletRisk['tone'] ?? null) === 'critical'
+            ? 'text-rose-200'
+            : 'text-amber-200';
         $workspaceSelectorRiskTone = $activeWalletRisk['tone'] ?? (collect($workspaceWalletRisks)->contains(fn (array $risk): bool => $risk['tone'] !== 'warning') ? 'critical' : 'warning');
         $workspaceSelectorRiskLabel = $activeWalletRisk['label'] ?? (count($workspaceWalletRisks).' فضای کاری نیازمند توجه');
         // Portal aliases prepend their domain to the same customer route names.
@@ -89,7 +98,6 @@
             ],
             'امور مالی' => [
                 ...($canViewBilling ? [
-                    ['key' => 'wallet', 'label' => 'کیف پول', 'route' => 'customer.wallet.show', 'icon' => 'M19 7V5a2 2 0 0 0-2-2H5a3 3 0 0 0 0 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a3 3 0 0 1-3-3V6M16 13h5v4h-5a2 2 0 0 1 0-4Z'],
                     ['key' => 'invoices', 'label' => 'صورتحساب‌ها', 'route' => 'customer.invoices.index', 'icon' => 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Zm0 0v6h6M8 13h8M8 17h8'],
                 ] : []),
             ],
@@ -164,7 +172,7 @@
                     </div>
                 </div>
                 <div class="flex flex-wrap gap-2">
-                    <a href="{{ route('customer.wallet.show', ['topup' => 1, 'restore' => 1], false) }}" class="inline-flex min-h-11 items-center justify-center rounded-xl {{ $walletIsOverdrawn || $walletIsLocked ? 'bg-red-600 hover:bg-red-500' : 'bg-amber-500 hover:bg-amber-400' }} px-4 py-2 text-sm font-black text-white transition">
+                    <a href="{{ route('customer.wallet.show', $walletIsLocked ? [] : ['topup' => 1, 'restore' => 1], false) }}" class="inline-flex min-h-11 items-center justify-center rounded-xl {{ $walletIsOverdrawn || $walletIsLocked ? 'bg-red-600 hover:bg-red-500' : 'bg-amber-500 hover:bg-amber-400' }} px-4 py-2 text-sm font-black text-white transition">
                         {{ $walletIsLocked ? 'بررسی کیف پول' : 'شارژ کیف پول' }}
                     </a>
                     <a href="{{ route('customer.suspension.notice', [], false) }}" class="inline-flex items-center justify-center rounded-xl border {{ $walletIsOverdrawn || $walletIsLocked ? 'border-red-200 text-red-700 hover:bg-red-100' : 'border-amber-200 text-amber-700 hover:bg-amber-100' }} bg-white px-4 py-2 text-sm font-black transition">
@@ -357,26 +365,6 @@
                 </div>
             </div>
 
-            @if($canViewBilling)
-                <div class="mt-3 shrink-0 rounded-xl border border-white/10 bg-white/[0.03] p-3" aria-label="موجودی فضای کاری">
-                    <p class="text-[11px] font-medium text-[#9DB4DC]">موجودی کیف پول</p>
-                    <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                        <p class="min-w-0 break-words text-sm font-semibold leading-6 {{ $activeWalletRisk && $activeWalletRisk['tone'] !== 'warning' ? 'text-rose-200' : ($balanceIsNegative ? 'text-red-200' : 'text-white') }}">{{ $wallets->formatAvailableBalance($effectiveWalletBalance) }}</p>
-                        <a href="{{ route('customer.wallet.show', ['topup' => 1, 'restore' => 1], false) }}" class="inline-flex min-h-11 w-full shrink-0 items-center justify-center rounded-lg border border-[#168BFF] lg:w-auto px-2 py-1 text-[11px] font-semibold text-[#69B8FF] transition hover:bg-[#0069FF]/20 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#69A9FF]">
-                            شارژ کیف پول
-                        </a>
-                    </div>
-                    @if($activeWalletRisk)
-                        <details class="mt-2 border-t border-white/10 pt-2 {{ $activeWalletRisk['tone'] === 'warning' ? 'text-amber-200' : 'text-rose-200' }}">
-                            <summary class="cursor-pointer rounded text-[11px] font-medium leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#69A9FF]">{{ $activeWalletRisk['label'] }}</summary>
-                            <p class="mt-1 text-[11px] leading-5">
-                                {{ $activeWalletRisk['tone'] === 'depleted' ? 'اعتبار قابل استفاده پایان یافته است.' : 'اعتبار قابل استفاده: '.number_format($activeWalletRisk['percent'], 0).'٪ هزینه ماهانه' }}
-                            </p>
-                        </details>
-                    @endif
-                </div>
-            @endif
-
             <div class="customer-sidebar-scroll mt-4 pb-2 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">
                 <nav class="space-y-4 text-sm font-medium" aria-label="بخش‌های پنل مشتری">
                     @foreach ($navGroups as $group => $items)
@@ -408,6 +396,25 @@
                     @endforeach
                 </nav>
             </div>
+
+            @if ($canViewBilling)
+                <div class="mt-2 shrink-0 border-t border-white/15 pt-2">
+                    <a href="{{ route('customer.wallet.show', [], false) }}"
+                        @if ($activeNav === 'wallet') aria-current="{{ $sidebarRoute === 'customer.wallet.show' ? 'page' : 'location' }}" @endif
+                        class="flex min-h-11 items-center gap-2 rounded-xl px-2 py-2 transition hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white {{ $activeNav === 'wallet' ? 'bg-white/10' : '' }}">
+                        <svg class="size-[18px] shrink-0 text-[#9DB4DC]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M19 7V5a2 2 0 0 0-2-2H5a3 3 0 0 0 0 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a3 3 0 0 1-3-3V6M16 13h5v4h-5a2 2 0 0 1 0-4Z"/>
+                        </svg>
+                        <span class="shrink-0 text-sm font-semibold">کیف پول</span>
+                        <span class="min-w-0 flex-1 text-end">
+                            <bdi class="block text-xs font-semibold tabular-nums [overflow-wrap:anywhere] {{ $balanceIsNegative ? 'text-rose-200' : 'text-white' }}">{{ $wallets->formatAvailableBalance($effectiveWalletBalance) }}</bdi>
+                            @if ($walletStatus)
+                                <span class="mt-0.5 block text-[11px] font-medium {{ $walletStatusColor }}">{{ $walletStatus }}</span>
+                            @endif
+                        </span>
+                    </a>
+                </div>
+            @endif
 
             <div class="relative mt-3 shrink-0 border-t border-white/15 pt-2" @click.outside="profileOpen = false" @focusout="if (!$el.contains($event.relatedTarget)) profileOpen = false">
                 <button
@@ -485,29 +492,8 @@
                         </svg>
                     </button>
 
-                    @if ($canViewBilling)
-                        <a href="{{ route('customer.wallet.show', $walletIsDepleted ? ['topup' => 1, 'restore' => 1] : [], false) }}" class="inline-flex min-h-11 shrink-0 items-center rounded-xl px-2 text-xs font-bold {{ $walletIsDepleted ? 'bg-rose-50 text-rose-800' : 'bg-slate-100 text-slate-800' }} lg:hidden">کیف پول</a>
-                    @endif
-
-                    <div class="shrink-0 sm:min-w-0 sm:flex-1 md:max-w-md">
-                        <button
-                            type="button"
-                            @click="openSearch()"
-                            aria-label="جستجو"
-                            class="group flex size-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/80 text-sm text-slate-500 shadow-sm shadow-slate-200/40 transition hover:border-[#B8D6FF] hover:bg-[#EBF3FF] hover:text-[#0069FF] sm:h-11 sm:w-full sm:justify-start sm:px-3"
-                        >
-                            <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-white text-slate-500 shadow-sm shadow-slate-200/50 transition group-hover:text-[#0069FF]">
-                                <svg class="size-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                    <circle cx="11" cy="11" r="8"/>
-                                    <path d="m21 21-4.35-4.35" stroke-linecap="round"/>
-                                </svg>
-                            </span>
-                            <span class="hidden truncate text-right font-bold sm:block">جستجو...</span>
-                            <span class="mr-auto hidden items-center gap-1 text-[11px] font-black text-slate-400 lg:flex">
-                                <kbd class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 shadow-sm">Ctrl</kbd>
-                                <kbd class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 shadow-sm">K</kbd>
-                            </span>
-                        </button>
+                    <div class="hidden min-w-0 max-w-md flex-1 lg:block">
+                        @include('customer.partials.header-search')
                     </div>
 
                     <div class="flex shrink-0 items-center gap-2">
@@ -516,6 +502,7 @@
                             :mark-read-url-template="route('customer.notifications.read', ['notification' => '__NOTIFICATION__'], false)"
                             :mark-all-read-url="route('customer.notifications.mark-all-read', [], false)"
                             :unread-count="$customerUnreadNotificationsCount"
+                            :align-to-mobile-header="true"
                         />
 
                         @if ($canManageVms && ! View::hasSection('primary_actions_in_content'))
@@ -526,6 +513,13 @@
                             <span class="hidden pr-2 text-sm font-black sm:inline">ساخت</span>
                         </a>
                         @endif
+
+                        <div class="flex items-center gap-2 lg:hidden">
+                            @include('customer.partials.header-search')
+                            @if ($canViewBilling)
+                                <a href="{{ route('customer.wallet.show', $walletIsDepleted && ! $walletIsLocked ? ['topup' => 1, 'restore' => 1] : [], false) }}" class="inline-flex min-h-11 shrink-0 items-center rounded-xl px-2 text-xs font-bold {{ $walletIsDepleted || $walletIsLocked ? 'bg-rose-50 text-rose-800' : 'bg-slate-100 text-slate-800' }}">کیف پول</a>
+                            @endif
+                        </div>
 
                         @if($canViewBilling && ! View::hasSection('primary_actions_in_content'))
                         <div class="relative hidden lg:block">

@@ -68,16 +68,20 @@ class CustomerAccountNavigationTest extends TestCase
         $customer = Customer::factory()->create();
         $this->actingAs($customer, 'customer');
 
-        foreach (['/tickets/create' => '/tickets', '/suspended' => '/wallet'] as $page => $section) {
+        foreach (['/tickets/create' => '/tickets', '/suspended' => '/wallet', '/wallet' => '/wallet'] as $page => $section) {
             $response = $this->get('https://cp.localhost'.$page)->assertOk();
             $document = new \DOMDocument;
             @$document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent());
             $xpath = new \DOMXPath($document);
-            $currentLinks = $xpath->query('//aside[@id="customer-sidebar"]/div/nav//a[@aria-current]');
+            $currentLinks = $xpath->query('//aside[@id="customer-sidebar"]//a[@aria-current]');
 
             $this->assertSame(1, $currentLinks->length);
             $this->assertSame($section, $currentLinks->item(0)->getAttribute('href'));
-            $this->assertSame('location', $currentLinks->item(0)->getAttribute('aria-current'));
+            $this->assertSame($page === '/wallet' ? 'page' : 'location', $currentLinks->item(0)->getAttribute('aria-current'));
+
+            $walletAfterNavigation = $xpath->query('//aside[@id="customer-sidebar"]/div[nav]/following-sibling::div/a[@href="/wallet"]');
+            $this->assertSame(1, $walletAfterNavigation->length);
+            $this->assertSame(1, $xpath->query('//aside[@id="customer-sidebar"]//a[@href="/wallet"]')->length);
         }
     }
 

@@ -18,6 +18,7 @@ class WorkspaceWalletRiskTest extends TestCase
     public function test_workspace_without_monthly_usage_has_no_low_balance_indicator(): void
     {
         $owner = Customer::factory()->create();
+        $owner->wallet()->update(['balance' => 100000]);
 
         $this->actingAs($owner, 'customer')
             ->get('https://cp.localhost/dashboard')
@@ -27,7 +28,7 @@ class WorkspaceWalletRiskTest extends TestCase
             ->assertDontSee('موجودی تمام شده');
     }
 
-    public function test_sidebar_shows_low_balance_in_usage_and_workspace_selector_for_financial_roles(): void
+    public function test_financial_roles_see_sidebar_wallet_risk_and_coverage_on_wallet_overview(): void
     {
         [$owner, $project] = $this->billableWorkspace();
         $admin = Customer::factory()->create();
@@ -40,7 +41,10 @@ class WorkspaceWalletRiskTest extends TestCase
             ->get('https://cp.localhost/dashboard')
             ->assertOk()
             ->assertSee('اعتبار رو به پایان')
-            ->assertSee('اعتبار قابل استفاده: 14٪ هزینه ماهانه');
+            ->assertDontSee('پوشش برآورد ماهانه:');
+        $this->get('https://cp.localhost/wallet')
+            ->assertOk()
+            ->assertSee('پوشش برآورد ماهانه: 13٪');
         $this->get('https://cp.localhost/projects')->assertOk()->assertSee('اعتبار رو به پایان');
 
         $this->actingAs($admin, 'customer')
@@ -48,14 +52,17 @@ class WorkspaceWalletRiskTest extends TestCase
             ->get('https://cp.localhost/dashboard')
             ->assertOk()
             ->assertSee('اعتبار رو به پایان')
-            ->assertSee('اعتبار قابل استفاده: 14٪ هزینه ماهانه');
+            ->assertDontSee('پوشش برآورد ماهانه:');
+        $this->get('https://cp.localhost/wallet')
+            ->assertOk()
+            ->assertSee('پوشش برآورد ماهانه: 13٪');
 
         $this->actingAs($member, 'customer')
             ->withSession([ProjectAccessService::SESSION_KEY => $project->id])
             ->get('https://cp.localhost/dashboard')
             ->assertOk()
             ->assertDontSee('اعتبار رو به پایان')
-            ->assertDontSee('اعتبار قابل استفاده:');
+            ->assertDontSee('پوشش برآورد ماهانه:');
     }
 
     public function test_sidebar_risk_tracks_workspace_threshold_and_depleted_balance(): void
@@ -94,7 +101,7 @@ class WorkspaceWalletRiskTest extends TestCase
             ->assertSee('1 فضای کاری نیازمند توجه')
             ->assertSee('Other workspace')
             ->assertSee('اعتبار رو به پایان')
-            ->assertDontSee('اعتبار قابل استفاده:');
+            ->assertDontSee('پوشش برآورد ماهانه:');
     }
 
     public function test_sidebar_and_navbar_keep_the_active_workspace_wallet_across_pages(): void

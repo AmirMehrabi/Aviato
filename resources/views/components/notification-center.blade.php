@@ -6,10 +6,11 @@
     'clearReadUrl' => '',
     'unreadCount' => 0,
     'variant' => 'square',
+    'alignToMobileHeader' => false,
 ])
 
 <div
-    class="notification-center relative"
+    class="notification-center {{ $alignToMobileHeader ? 'lg:relative' : 'relative' }}"
     @notification-unread-changed.window="unreadCount = Number($event.detail.count || 0)"
     x-data="notificationCenter({
         feedUrl: @js($feedUrl),
@@ -53,7 +54,7 @@
         x-transition:leave="transition ease-out duration-100"
         x-transition:leave-start="translate-y-0 opacity-100"
         x-transition:leave-end="translate-y-1 opacity-0"
-        class="absolute end-0 top-14 z-50 w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white text-right shadow-2xl shadow-slate-950/15"
+        class="absolute {{ $alignToMobileHeader ? 'inset-x-0 mx-auto lg:start-auto lg:end-0 lg:mx-0' : 'end-0' }} top-14 z-50 w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white text-right shadow-2xl shadow-slate-950/15"
         aria-labelledby="notification-center-title"
         :aria-busy="loading.toString()"
     >
