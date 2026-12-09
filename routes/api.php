@@ -4,11 +4,16 @@ use App\Http\Controllers\Admin\ProxmoxServerController;
 use App\Http\Controllers\Api\HesabroTestCallbackController;
 use App\Http\Controllers\Api\IpdrDeliveryController;
 use App\Http\Controllers\Api\MeteringInventoryController;
+use App\Http\Controllers\Api\PlanCatalogController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\VirtualMachineController;
 use App\Http\Controllers\Api\WalletController;
 use App\Http\Middleware\IpdrIntegrationAuth;
 use Illuminate\Support\Facades\Route;
+
+Route::get('v1/plans', PlanCatalogController::class)
+    ->middleware('throttle:public-plan-catalog')
+    ->name('api.v1.plans.index');
 
 Route::match(['GET', 'POST'], 'v1/hesabro/wallet/callback', [HesabroTestCallbackController::class, 'preview'])
     ->middleware('throttle:30,1');

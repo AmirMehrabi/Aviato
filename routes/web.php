@@ -79,6 +79,7 @@ use App\Http\Controllers\Customer\WalletController as CustomerWalletController;
 use App\Http\Controllers\ElecompController;
 use App\Http\Controllers\IncidentController;
 use App\Http\Controllers\Marketing\DomainSearchController;
+use App\Http\Controllers\PlanCatalogDocumentationController;
 use App\Http\Controllers\S3GatewayController;
 use App\Http\Controllers\SitemapController;
 use App\Http\Controllers\StatusController;
@@ -745,3 +746,12 @@ Route::get('/contact', [ContactController::class, 'create'])->name('contact');
 Route::post('/contact', [ContactController::class, 'store'])->name('contact.store');
 
 Route::get('/api-docs', fn () => view('api-docs'))->name('api.documentation');
+
+Route::get('/api-docs/plans', PlanCatalogDocumentationController::class)
+    ->middleware(['no-store', 'signed'])
+    ->withoutMiddleware([
+        StartSession::class,
+        ShareErrorsFromSession::class,
+        PreventRequestForgery::class,
+    ])
+    ->name('api.plans.documentation');

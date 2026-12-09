@@ -63,6 +63,13 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        RateLimiter::for('public-plan-catalog', fn (Request $request) => Limit::perMinute(30)
+            ->by($request->ip())
+            ->response(fn (Request $request, array $headers) => response()->json(['message' => 'Too Many Attempts.'], 429, $headers + [
+                'Access-Control-Expose-Headers' => 'Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset',
+                'Cache-Control' => 'no-store',
+            ])));
+
         RateLimiter::for('public-domain-search', fn (Request $request) => [
             Limit::perMinute(10)->by('domain-search-minute:'.$request->ip()),
             Limit::perHour(60)->by('domain-search-hour:'.$request->ip()),
