@@ -1,7 +1,7 @@
 @adminAbility('billing.read')
     <section class="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
         <h2 class="text-lg font-semibold">تنظیمات مالی اختصاصی مشتری</h2>
-        <p class="mt-2 text-sm leading-7 text-slate-600">این تنظیمات برای فضای کاری‌هایی اعمال می‌شود که مشتری مالک آن‌هاست. خالی بودن هر گزینه یعنی استفاده از مقدار عمومی؛ تغییرات برای محاسبات آینده اعمال می‌شود.</p>
+        <p class="mt-2 text-sm leading-7 text-slate-600">این تنظیمات برای فضای کاری‌هایی اعمال می‌شود که مشتری مالک آن‌هاست. تغییرات برای محاسبات آینده اعمال می‌شود.</p>
         <p class="mt-2 text-sm leading-7 text-slate-600">هزینه بازسازی نیز بر اساس هزینه ساخت مؤثر و ضریب بازسازی فضای کاری محاسبه می‌شود.</p>
         <dl class="mt-4 grid gap-4 text-sm md:grid-cols-2">
             <div>
@@ -11,6 +11,10 @@
             <div>
                 <dt class="text-slate-500">درصد مؤثر هزینه ساخت VM</dt>
                 <dd class="mt-1 font-semibold">{{ $creationPricing->percentage }}٪ — {{ $creationPricing->percentageSource === 'customer' ? 'اختصاصی مشتری' : 'تنظیمات عمومی' }}</dd>
+            </div>
+            <div>
+                <dt class="text-slate-500">پاداش شارژ کیف پول</dt>
+                <dd class="mt-1 font-semibold">{{ $customer->billingSetting?->top_up_bonus_percentage === null ? 'غیرفعال' : $customer->billingSetting->top_up_bonus_percentage.'٪' }}</dd>
             </div>
         </dl>
         @adminRoute('admin.customers.billing-settings.update')
@@ -32,6 +36,10 @@
                         <x-form.input name="vm_creation_charge_percentage" type="number" label="درصد هزینه ساخت VM" :value="$customer->billingSetting?->vm_creation_charge_percentage" min="0" max="100" step="0.01" dir-ltr />
                         <p class="mt-2 text-xs leading-6 text-slate-500">خالی: مقدار عمومی ({{ \App\Models\AppSetting::vmCreationChargePercentage() }}٪). صفر: هزینه ساخت رایگان.</p>
                     </div>
+                </div>
+                <div>
+                    <x-form.input name="top_up_bonus_percentage" type="number" label="درصد پاداش شارژ کیف پول" :value="$customer->billingSetting?->top_up_bonus_percentage" min="0.01" max="100" step="0.01" dir-ltr />
+                    <p class="mt-2 text-xs leading-6 text-slate-500">برای غیرفعال کردن پاداش، این فیلد را خالی بگذارید. در صورت استفاده از کد هدیه، پاداش همان کد اعمال می‌شود.</p>
                 </div>
                 <button class="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700">ذخیره تنظیمات مالی</button>
             </form>

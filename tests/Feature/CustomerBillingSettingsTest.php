@@ -82,23 +82,31 @@ class CustomerBillingSettingsTest extends TestCase
         $customer = Customer::factory()->create();
         $url = 'https://admin.localhost/customers/'.$customer->id;
         $this->actingAs($admin, 'admin')->get($url.'?tab=settings')
-            ->assertOk()->assertSee('تنظیمات مالی اختصاصی مشتری')->assertSee('80٪');
+            ->assertOk()->assertSee('تنظیمات مالی اختصاصی مشتری')->assertSee('80٪')->assertSee('name="top_up_bonus_percentage"', false);
         $this->patch($url.'/billing-settings', [
             'vm_creation_charge_enabled' => '0', 'vm_creation_charge_percentage' => '0',
+            'top_up_bonus_percentage' => '10.25',
         ])->assertRedirect($url.'?tab=settings');
         $this->assertDatabaseHas('customer_billing_settings', [
             'customer_id' => $customer->id, 'vm_creation_charge_enabled' => 0, 'vm_creation_charge_percentage' => 0,
+            'top_up_bonus_percentage' => 10.25,
         ]);
         $audit = AdminAuditLog::where('event', 'admin.customers.billing-settings.update')->firstOrFail();
         $this->assertSame($admin->id, $audit->actor_user_id);
         $this->assertSame((string) $customer->id, $audit->target_id);
         $this->assertFalse($audit->changes['billing_settings']['after']['vm_creation_charge_enabled']);
         $this->assertEquals(0, $audit->changes['billing_settings']['after']['vm_creation_charge_percentage']);
+        $this->assertSame('10.25', $audit->changes['billing_settings']['after']['top_up_bonus_percentage']);
         $this->patch($url.'/billing-settings', [
             'vm_creation_charge_enabled' => '', 'vm_creation_charge_percentage' => '',
         ])->assertRedirect();
+        $this->assertSame('10.25', $customer->billingSetting()->firstOrFail()->top_up_bonus_percentage);
+        $this->patch($url.'/billing-settings', [
+            'vm_creation_charge_enabled' => '', 'vm_creation_charge_percentage' => '', 'top_up_bonus_percentage' => '',
+        ])->assertRedirect();
         $this->assertDatabaseHas('customer_billing_settings', [
             'customer_id' => $customer->id, 'vm_creation_charge_enabled' => null, 'vm_creation_charge_percentage' => null,
+            'top_up_bonus_percentage' => null,
         ]);
         $this->assertSame(80000, app(CustomerBillingSettings::class)->resolve($customer->fresh())->amount(100000));
     }
@@ -112,6 +120,11 @@ class CustomerBillingSettingsTest extends TestCase
                 'vm_creation_charge_enabled' => null, 'vm_creation_charge_percentage' => $percentage,
             ])->assertSessionHasErrors('vm_creation_charge_percentage');
         }
+        foreach (['0', '-0.01', '100.01', '1.234', '1e1'] as $percentage) {
+            $this->patch('https://admin.localhost/customers/'.$customer->id.'/billing-settings', [
+                'vm_creation_charge_enabled' => null, 'vm_creation_charge_percentage' => null, 'top_up_bonus_percentage' => $percentage,
+            ])->assertSessionHasErrors('top_up_bonus_percentage');
+        }
         $this->patch('https://admin.localhost/customers/'.$customer->id.'/billing-settings', [])
             ->assertSessionHasErrors(['vm_creation_charge_enabled', 'vm_creation_charge_percentage']);
         $this->assertDatabaseCount('customer_billing_settings', 0);
@@ -121,13 +134,15 @@ class CustomerBillingSettingsTest extends TestCase
     {
         $customer = Customer::factory()->create();
         $url = 'https://admin.localhost/customers/'.$customer->id.'/billing-settings';
-        $data = ['vm_creation_charge_enabled' => false, 'vm_creation_charge_percentage' => 0];
+        $data = ['vm_creation_charge_enabled' => false, 'vm_creation_charge_percentage' => 0, 'top_up_bonus_percentage' => 10];
         $this->actingAs($customer, 'customer')->patch($url, $data)->assertRedirect();
         $this->actingAs(User::factory()->create([
             'role' => AdminRole::Custom, 'permissions' => ['customers.read', 'customers.manage', 'billing.read'],
         ]), 'admin')->patch($url, $data)->assertForbidden();
         $this->get('https://admin.localhost/customers/'.$customer->id.'?tab=settings')
-            ->assertOk()->assertSee('تنظیمات مالی اختصاصی مشتری')->assertDontSee('name="vm_creation_charge_percentage"', false);
+            ->assertOk()->assertSee('تنظیمات مالی اختصاصی مشتری')
+            ->assertDontSee('name="vm_creation_charge_percentage"', false)
+            ->assertDontSee('name="top_up_bonus_percentage"', false);
         $this->assertDatabaseCount('customer_billing_settings', 0);
     }
 }

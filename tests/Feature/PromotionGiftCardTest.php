@@ -10,6 +10,7 @@ use App\Models\ProjectMember;
 use App\Models\PromotionCampaign;
 use App\Models\PromotionEvent;
 use App\Models\User;
+use App\Services\PaymentService;
 use App\Services\ProjectAccessService;
 use App\Services\PromotionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -78,6 +79,7 @@ class PromotionGiftCardTest extends TestCase
     {
         $manager = User::factory()->create();
         $customer = Customer::factory()->create();
+        $customer->billingSetting()->create(['top_up_bonus_percentage' => 10]);
         $project = $customer->ensureDefaultProject();
         $campaign = $this->campaign($manager, PromotionCampaign::TYPE_PERCENTAGE, [
             'percentage' => 20, 'minimum_top_up' => 1_000_000, 'maximum_bonus' => 500_000, 'maximum_liability' => 500_000,
@@ -94,11 +96,12 @@ class PromotionGiftCardTest extends TestCase
         $this->assertSame('reserved', $code->refresh()->status);
         $this->assertSame(500_000, $payment->refresh()->promotion_bonus_amount);
 
-        $redemption = $service->completePaymentBonus($payment->refresh());
-        $this->assertNotNull($redemption);
-        $this->assertSame(500_000, $wallet->refresh()->balance);
-        $this->assertNull($service->completePaymentBonus($payment->refresh()));
-        $this->assertSame(500_000, $wallet->refresh()->balance);
+        app(PaymentService::class)->completeTopUp($payment);
+        app(PaymentService::class)->completeTopUp($payment);
+        $this->assertSame('redeemed', $code->refresh()->status);
+        $this->assertDatabaseCount('promotion_redemptions', 1);
+        $this->assertDatabaseCount('wallet_transactions', 2);
+        $this->assertSame(4_500_000, $wallet->refresh()->balance);
     }
 
     public function test_fixed_credit_code_is_only_credited_after_a_successful_payment(): void

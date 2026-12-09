@@ -9,6 +9,7 @@ use App\Models\DomainOrder;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Project;
+use App\Models\WalletTransaction;
 use App\Services\Domains\DomainOrderService;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentGatewayManager;
@@ -168,6 +169,7 @@ class PaymentService
             );
 
             $this->promotions->completePaymentBonus($payment);
+            $this->creditCustomerTopUpBonus($payment, $creditAmount);
             app(DomainOrderService::class)->paymentCompleted($payment);
 
             return $payment->refresh();
@@ -182,6 +184,37 @@ class PaymentService
         }
 
         return $completed;
+    }
+
+    private function creditCustomerTopUpBonus(Payment $payment, int $creditAmount): void
+    {
+        if ($payment->type !== Payment::TYPE_TOP_UP || $payment->domain_order_id || $payment->promotion_code_id) {
+            return;
+        }
+
+        $percentage = $payment->customer->billingSetting?->top_up_bonus_percentage;
+        if ($percentage === null) {
+            return;
+        }
+
+        $basisPoints = (int) str_replace('.', '', $percentage);
+        $bonus = intdiv($creditAmount, 10_000) * $basisPoints
+            + intdiv(($creditAmount % 10_000) * $basisPoints, 10_000);
+        if ($bonus <= 0) {
+            return;
+        }
+
+        $this->wallets->credit(
+            $payment->customer,
+            $bonus,
+            'پاداش شارژ کیف پول',
+            reference: $payment,
+            metadata: [
+                'category' => WalletTransaction::CATEGORY_TOP_UP_BONUS,
+                'payment_id' => $payment->id,
+                'bonus_percentage' => $percentage,
+            ],
+        );
     }
 
     public function createDomainPayment(DomainOrder $order, string $provider): Payment

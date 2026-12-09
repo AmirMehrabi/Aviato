@@ -12,6 +12,15 @@
 <a href="{{ route('admin.billing.transactions.show',$transaction) }}" class="mt-6 inline-flex rounded-lg bg-blue-50 px-4 py-2 text-sm font-black text-blue-700">مشاهده تراکنش کیف پول مرتبط</a>
 @endadminRoute
 @endif
+@if ($topUpBonus)
+    <div class="mt-4 rounded-lg border border-slate-200 p-4 text-sm">
+        <p class="font-bold">پاداش شارژ کیف پول</p>
+        <p class="mt-1">{{ $wallets->format($topUpBonus->amount, $payment->currency) }} ({{ $topUpBonus->metadata['bonus_percentage'] }}٪)</p>
+        @adminRoute('admin.billing.transactions.show')
+            <a href="{{ route('admin.billing.transactions.show', $topUpBonus) }}" class="mt-2 inline-block font-bold text-blue-700">مشاهده تراکنش پاداش</a>
+        @endadminRoute
+    </div>
+@endif
 @if($payment->invoice_id)
 <div class="mt-6 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm leading-7 text-blue-900"><p>پرداخت مستقیم صورتحساب کولوکیشن: {{ $payment->invoice->number }}. این مبلغ به کیف پول اضافه نشده است.</p><a class="mt-2 inline-block font-bold" href="{{ route('admin.billing.invoices.show', $payment->invoice) }}">مشاهده صورتحساب ←</a><p class="mt-2 text-xs">ثبت حسابداری این سرویس از گزارش صورتحساب‌ها انجام می‌شود؛ مسیر حسابرو برای شارژ کیف پول است.</p></div>
 @elseif($payment->type === \App\Models\Payment::TYPE_DOMAIN)

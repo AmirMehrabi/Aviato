@@ -273,6 +273,7 @@ class DomainCommerceTest extends TestCase
 
     public function test_online_payment_charges_full_total_and_completes_without_touching_wallet(): void
     {
+        $this->customer->billingSetting()->create(['top_up_bonus_percentage' => 10]);
         $this->fakeDirectGateway();
         $order = $this->order(true);
         $this->actingAs($this->customer, 'customer')->post('https://cp.localhost/domains/orders/'.$order->uuid.'/pay', ['terms' => 1, 'payment_method' => 'online', 'gateway' => 'zibal'])
@@ -310,6 +311,28 @@ class DomainCommerceTest extends TestCase
         app(PaymentService::class)->completeTopUp($payment);
         $this->assertSame('funded', $order->fresh()->status);
         $this->assertSame(400000, $this->customer->wallet->fresh()->balance);
+        $this->assertDatabaseCount('wallet_transactions', 1);
+    }
+
+    public function test_domain_linked_wallet_top_up_does_not_receive_a_customer_bonus(): void
+    {
+        $this->customer->billingSetting()->create(['top_up_bonus_percentage' => 10]);
+        $order = $this->order();
+        $payment = Payment::create([
+            'customer_id' => $this->customer->id,
+            'wallet_id' => $this->customer->wallet->id,
+            'domain_order_id' => $order->id,
+            'provider' => 'dummy',
+            'type' => Payment::TYPE_TOP_UP,
+            'status' => Payment::STATUS_PENDING,
+            'amount' => 1_000_000,
+            'currency' => 'IRR',
+        ]);
+
+        app(PaymentService::class)->completeTopUp($payment);
+
+        $this->assertTrue($payment->fresh()->isSuccessful());
+        $this->assertSame(1_000_000, $this->customer->wallet->fresh()->balance);
         $this->assertDatabaseCount('wallet_transactions', 1);
     }
 

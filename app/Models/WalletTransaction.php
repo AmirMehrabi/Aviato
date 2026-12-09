@@ -32,6 +32,8 @@ class WalletTransaction extends Model
 
     public const TYPE_ADJUSTMENT = 'adjustment';
 
+    public const CATEGORY_TOP_UP_BONUS = 'customer_top_up_bonus';
+
     public function wallet(): BelongsTo
     {
         return $this->belongsTo(Wallet::class);

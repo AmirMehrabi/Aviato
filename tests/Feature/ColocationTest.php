@@ -147,6 +147,7 @@ class ColocationTest extends TestCase
 
     public function test_successful_payment_is_applied_once_without_charging_the_wallet_or_starting_billing(): void
     {
+        $this->customer->billingSetting()->create(['top_up_bonus_percentage' => 10]);
         $service = $this->order();
         $invoice = $service->invoices()->firstOrFail();
         $this->customer->wallet()->update(['balance' => -1000000, 'is_locked' => true]);

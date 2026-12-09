@@ -1824,11 +1824,47 @@ class CustomerWalletBillingTest extends TestCase
             ->assertViewHas('paymentNotice.verified_credit_pending', true);
         $owner->wallet()->update(['is_locked' => false]);
         $reconcileUrl = $this->customerBaseUrl.'/wallet/payments/'.$payment->id.'/reconcile';
+        $owner->billingSetting()->create(['top_up_bonus_percentage' => '10.25']);
         $this->post($reconcileUrl)->assertRedirect($resultUrl);
         $this->post($reconcileUrl)->assertRedirect($resultUrl);
         $this->assertTrue($payment->fresh()->isSuccessful());
-        $this->assertDatabaseCount('wallet_transactions', 1);
+        $this->assertDatabaseCount('wallet_transactions', 2);
+        $this->assertSame(512_500, WalletTransaction::query()
+            ->where('metadata->category', WalletTransaction::CATEGORY_TOP_UP_BONUS)->sole()->amount);
         $this->get($resultUrl)->assertOk()->assertViewHas('paymentNotice.tone', 'success');
+    }
+
+    public function test_top_up_bonus_rounds_down_and_applies_only_to_new_successful_top_ups(): void
+    {
+        $customer = Customer::factory()->create();
+        $payments = app(PaymentService::class);
+        $newTopUp = fn () => Payment::create([
+            'customer_id' => $customer->id,
+            'wallet_id' => $customer->wallet->id,
+            'provider' => 'dummy',
+            'type' => Payment::TYPE_TOP_UP,
+            'status' => Payment::STATUS_PENDING,
+            'amount' => 999,
+            'currency' => 'IRR',
+        ]);
+
+        $before = $newTopUp();
+        $payments->completeTopUp($before);
+        $settings = $customer->billingSetting()->create(['top_up_bonus_percentage' => '12.34']);
+        $payments->completeTopUp($before);
+        $payments->failTopUp($newTopUp());
+        app(WalletService::class)->credit($customer, 999, 'Manual credit');
+        $this->assertDatabaseCount('wallet_transactions', 2);
+
+        $payments->completeTopUp($newTopUp());
+        $bonus = WalletTransaction::query()->where('metadata->category', WalletTransaction::CATEGORY_TOP_UP_BONUS)->sole();
+        $this->assertSame(123, $bonus->amount);
+
+        $pending = $newTopUp();
+        $settings->update(['top_up_bonus_percentage' => null]);
+        $payments->completeTopUp($pending);
+        $this->assertDatabaseCount('wallet_transactions', 5);
+        $this->assertSame(4 * 999 + 123, $customer->wallet->fresh()->balance);
     }
 
     private function enableMellatGateway(): void

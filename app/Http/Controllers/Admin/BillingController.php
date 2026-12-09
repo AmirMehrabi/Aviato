@@ -96,12 +96,17 @@ class BillingController extends Controller
     public function payment(Payment $payment)
     {
         $payment->load(['customer', 'wallet']);
-        $transaction = WalletTransaction::query()
-            ->where('reference_type', $payment->getMorphClass())->where('reference_id', $payment->id)->first();
+        [$bonuses, $transactions] = WalletTransaction::query()
+            ->where('reference_type', $payment->getMorphClass())
+            ->where('reference_id', $payment->id)
+            ->orderBy('id')
+            ->get()
+            ->partition(fn (WalletTransaction $transaction): bool => ($transaction->metadata['category'] ?? null) === WalletTransaction::CATEGORY_TOP_UP_BONUS);
 
         return view('admin.billing.payments.show', [
             'payment' => $payment,
-            'transaction' => $transaction,
+            'transaction' => $transactions->first(),
+            'topUpBonus' => $bonuses->first(),
             'payload' => $this->redact($payment->gateway_payload ?? []),
             'wallets' => $this->wallets,
         ]);

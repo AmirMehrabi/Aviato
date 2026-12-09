@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['vm_creation_charge_enabled', 'vm_creation_charge_percentage'])]
+#[Fillable(['vm_creation_charge_enabled', 'vm_creation_charge_percentage', 'top_up_bonus_percentage'])]
 class CustomerBillingSetting extends Model
 {
     protected function casts(): array
@@ -14,6 +14,7 @@ class CustomerBillingSetting extends Model
         return [
             'vm_creation_charge_enabled' => 'boolean',
             'vm_creation_charge_percentage' => 'float',
+            'top_up_bonus_percentage' => 'decimal:2',
         ];
     }
 

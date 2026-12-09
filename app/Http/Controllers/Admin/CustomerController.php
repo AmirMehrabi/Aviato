@@ -197,6 +197,7 @@ class CustomerController extends Controller
         $data = $request->validate([
             'vm_creation_charge_enabled' => ['present', 'nullable', 'boolean'],
             'vm_creation_charge_percentage' => ['present', 'nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
+            'top_up_bonus_percentage' => ['sometimes', 'nullable', 'numeric', 'min:0.01', 'max:100', 'decimal:0,2'],
         ]);
 
         DB::transaction(function () use ($request, $customer, $data): void {
