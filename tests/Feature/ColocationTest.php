@@ -27,8 +27,10 @@ use App\Services\PaymentService;
 use App\Services\ProjectAccessService;
 use App\Services\ProjectLifecycleService;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
@@ -109,6 +111,19 @@ class ColocationTest extends TestCase
     {
         $this->travelBack();
         parent::tearDown();
+    }
+
+    public function test_metering_migration_recovers_when_the_inventory_index_is_missing(): void
+    {
+        $table = 'metering_inventory_assignments';
+        $index = 'metering_inventory_colocation_active_index';
+        Schema::table($table, fn (Blueprint $blueprint) => $blueprint->dropIndex($index));
+        $migration = require database_path('migrations/2026_12_09_000001_add_colocation_metering.php');
+
+        $migration->up();
+
+        $this->assertTrue(Schema::hasIndex($table, $index));
+        $this->assertCount(3, Schema::getForeignKeys($table));
     }
 
     public function test_feature_is_private_and_disabled_by_default(): void
