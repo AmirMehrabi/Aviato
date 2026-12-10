@@ -15,7 +15,7 @@ class AdminUi
         $value = strtolower(trim((string) $value));
         $labels = [
             'active' => 'فعال', 'inactive' => 'غیرفعال', 'available' => 'آزاد',
-            'reserved' => 'رزروشده', 'assigned' => 'تخصیص‌یافته', 'released' => 'آزادشده',
+            'colocation' => 'تخصیص‌یافته به کولوکیشن', 'reserved' => 'رزروشده', 'assigned' => 'تخصیص‌یافته', 'released' => 'آزادشده',
             'running' => 'روشن', 'stopped' => 'خاموش', 'suspended' => 'تعلیق‌شده',
             'deleting' => 'در حال حذف', 'deleted' => 'حذف‌شده', 'pending' => 'در انتظار',
             'provisioning' => 'در حال ساخت', 'ready' => 'آماده', 'failed' => 'ناموفق',
@@ -36,7 +36,7 @@ class AdminUi
             'stopped', 'suspended', 'failed', 'rejected', 'locked' => 'danger',
             'pending', 'provisioning', 'deleting', 'unsettled', 'draft', 'investigating',
             'identified', 'monitoring' => 'warning',
-            'reserved', 'assigned', 'issued', 'open', 'processing' => 'info',
+            'colocation', 'reserved', 'assigned', 'issued', 'open', 'processing' => 'info',
             default => 'neutral',
         };
 

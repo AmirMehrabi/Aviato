@@ -11,6 +11,9 @@
 @section('content')
 <div class="mx-auto max-w-5xl">
     @include('customer.colocation._navigation')
+    @if($plan->usesJalaliBilling())
+        <p class="mb-4 rounded-xl bg-blue-50 p-4 text-sm leading-7 text-blue-900">ماه اول در زمان سفارش پرداخت می‌شود. از ابتدای ماه‌های شمسی، اجاره دوره جدید و ترافیک نهایی ماه قبل در یک صورتحساب با مهلت پرداخت {{ $plan->payment_term_days }} روز درج می‌شود.</p>
+    @endif
     <form method="POST" action="{{ route('customer.colocation.store', $plan->uuid, false) }}" class="grid items-start gap-6 lg:grid-cols-3" x-data="{ interval: @js($selectedInterval), prices: @js(collect($plan->intervals())->mapWithKeys(fn ($label, $key) => [$key => $wallets->format((int) round(($plan->{$key.'_price'} + $plan->setup_fee) * (1 + $taxRate / 100)), $plan->currency)])) }">
         @csrf
         <input type="hidden" name="workspace" value="{{ $activeProject->uuid }}"><input type="hidden" name="checkout_key" value="{{ old('checkout_key', $checkoutKey) }}"><input type="hidden" name="plan_version" value="{{ $planVersion }}">

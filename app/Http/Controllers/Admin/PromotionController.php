@@ -18,6 +18,8 @@ use Illuminate\Validation\Rule;
 
 class PromotionController extends Controller
 {
+    private const MAX_MINIMUM_TOP_UP_TOMAN = 50_000_000;
+
     public function __construct(private readonly PromotionService $promotions, private readonly WalletService $wallets) {}
 
     public function index(Request $request): View
@@ -32,7 +34,11 @@ class PromotionController extends Controller
 
     public function create(): View
     {
-        return view('admin.promotions.create', ['defaultExpiry' => now()->addDays(config('promotions.default_expiry_days'))->format('Y-m-d\TH:i')]);
+        return view('admin.promotions.create', [
+            'defaultExpiry' => now()->addDays(config('promotions.default_expiry_days'))->format('Y-m-d\TH:i'),
+            'maximumMinimumTopUpToman' => self::MAX_MINIMUM_TOP_UP_TOMAN,
+            'maximumBonusToman' => intdiv(config('promotions.max_bonus_amount'), 10),
+        ]);
     }
 
     public function store(Request $request): RedirectResponse
@@ -40,15 +46,19 @@ class PromotionController extends Controller
         $data = $request->validate([
             'name' => ['required', 'string', 'max:150'],
             'type' => ['required', Rule::in([PromotionCampaign::TYPE_CREDIT, PromotionCampaign::TYPE_PERCENTAGE])],
-            'claim_mode' => ['required', Rule::in([PromotionCampaign::CLAIM_PAYMENT_REQUIRED, PromotionCampaign::CLAIM_INSTANT])],
+            'claim_mode' => ['exclude_unless:type,'.PromotionCampaign::TYPE_CREDIT, 'required', Rule::in([PromotionCampaign::CLAIM_PAYMENT_REQUIRED, PromotionCampaign::CLAIM_INSTANT])],
             'audience' => ['required', Rule::in([PromotionCampaign::AUDIENCE_ALL, PromotionCampaign::AUDIENCE_NEW, PromotionCampaign::AUDIENCE_ALLOWLIST])],
             'code_count' => ['required', 'integer', 'min:1', 'max:'.config('promotions.max_batch_size')],
-            'credit_amount_toman' => ['nullable', 'integer', 'min:1'],
-            'percentage' => ['nullable', 'integer', 'min:1', 'max:100'],
-            'minimum_top_up_toman' => ['nullable', 'integer', 'min:1', 'max:50000000'],
-            'maximum_bonus_toman' => ['nullable', 'integer', 'min:1'],
+            'credit_amount_toman' => ['exclude_unless:type,'.PromotionCampaign::TYPE_CREDIT, 'nullable', 'integer', 'min:1'],
+            'percentage' => ['exclude_unless:type,'.PromotionCampaign::TYPE_PERCENTAGE, 'required', 'integer', 'min:1', 'max:100'],
+            'minimum_top_up_toman' => ['exclude_unless:type,'.PromotionCampaign::TYPE_PERCENTAGE, 'required', 'integer', 'min:1', 'max:'.self::MAX_MINIMUM_TOP_UP_TOMAN],
+            'maximum_bonus_toman' => ['exclude_unless:type,'.PromotionCampaign::TYPE_PERCENTAGE, 'required', 'integer', 'min:1', 'max:'.intdiv(config('promotions.max_bonus_amount'), 10)],
             'starts_at' => ['nullable', 'date'], 'expires_at' => ['required', 'date', 'after:now'],
             'headline' => ['nullable', 'string', 'max:150'], 'message' => ['nullable', 'string', 'max:1000'], 'terms' => ['nullable', 'string', 'max:2000'],
+        ], [], [
+            'percentage' => 'درصد پاداش',
+            'minimum_top_up_toman' => 'حداقل شارژ',
+            'maximum_bonus_toman' => 'سقف پاداش',
         ]);
 
         $credit = isset($data['credit_amount_toman']) ? (int) $data['credit_amount_toman'] * 10 : null;
@@ -56,9 +66,6 @@ class PromotionController extends Controller
         $bonus = isset($data['maximum_bonus_toman']) ? (int) $data['maximum_bonus_toman'] * 10 : null;
         if ($data['type'] === PromotionCampaign::TYPE_CREDIT && (! $credit || $credit > config('promotions.max_credit_amount'))) {
             return back()->withErrors(['credit_amount_toman' => 'مبلغ اعتبار خارج از سقف مجاز است.'])->withInput();
-        }
-        if ($data['type'] === PromotionCampaign::TYPE_PERCENTAGE && (! ($data['percentage'] ?? null) || ! $minimum || ! $bonus || $bonus > config('promotions.max_bonus_amount'))) {
-            return back()->withErrors(['maximum_bonus_toman' => 'قواعد پاداش درصدی کامل یا در محدوده مجاز نیست.'])->withInput();
         }
         $liability = (int) $data['code_count'] * (int) ($data['type'] === PromotionCampaign::TYPE_CREDIT ? $credit : $bonus);
         if ($liability > config('promotions.max_campaign_liability')) {

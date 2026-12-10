@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\MeteringInventoryAssignment;
 use App\Models\NetworkIngestionCheckpoint;
 use App\Models\NetworkIntegrationRun;
 use App\Models\NetworkMeterAssignment;
@@ -68,7 +69,7 @@ class NetworkUsageIngestionService
                     }
                     if ($bucket) {
                         $stats['changed']++;
-                        if ($this->rating->rate($bucket)) {
+                        if ($bucket->vm_uuid && $this->rating->rate($bucket)) {
                             $stats['rated']++;
                         }
                     }
@@ -121,7 +122,8 @@ class NetworkUsageIngestionService
             'bucket_id' => ['required', 'string', 'max:128'],
             'revision' => ['required', 'integer', 'min:1'],
             'status' => ['required', Rule::in(['provisional', 'final', 'void'])],
-            'vm_uuid' => ['required', 'uuid'],
+            'vm_uuid' => ['required_without:colocation_service_uuid', 'prohibits:colocation_service_uuid', 'nullable', 'uuid'],
+            'colocation_service_uuid' => ['required_without:vm_uuid', 'prohibits:vm_uuid', 'nullable', 'uuid'],
             'assignment_id' => ['required', 'string', 'max:128'],
             'interval_start' => ['required', 'date'],
             'interval_end' => ['required', 'date', 'after:interval_start'],
@@ -145,16 +147,26 @@ class NetworkUsageIngestionService
         $hash = hash('sha256', $canonical);
 
         return DB::transaction(function () use ($source, $data, $payload, $hash, $start, $end): ?NetworkUsageBucket {
-            $vm = VirtualMachine::query()->where('uuid', $data['vm_uuid'])->first();
+            $vmUuid = $data['vm_uuid'] ?? null;
+            $serviceUuid = $data['colocation_service_uuid'] ?? null;
+            $vm = $vmUuid ? VirtualMachine::query()->where('uuid', $vmUuid)->first() : null;
+            if ($serviceUuid) {
+                $inventory = MeteringInventoryAssignment::where('assignment_id', $data['assignment_id'])
+                    ->whereHas('colocationService', fn ($query) => $query->where('uuid', $serviceUuid))->first();
+                if (! $inventory || $start->lt($inventory->valid_from)
+                    || ($data['status'] !== 'void' && $inventory->valid_until && $end->gt($inventory->valid_until))) {
+                    throw new RuntimeException('IPDR colocation bucket does not match the assignment validity window.');
+                }
+            }
             $assignment = NetworkMeterAssignment::query()
                 ->where('source', $source)->where('assignment_id', $data['assignment_id'])->lockForUpdate()->first();
-            if ($assignment && $assignment->vm_uuid !== $data['vm_uuid']) {
-                throw new RuntimeException('IPDR assignment_id was reused for a different VM UUID.');
+            if ($assignment && ($assignment->vm_uuid !== $vmUuid || $assignment->colocation_service_uuid !== $serviceUuid)) {
+                throw new RuntimeException('IPDR assignment_id was reused for a different metering subject.');
             }
             if (! $assignment) {
                 $assignment = NetworkMeterAssignment::query()->create([
                     'source' => $source, 'assignment_id' => $data['assignment_id'],
-                    'virtual_machine_id' => $vm?->id, 'vm_uuid' => $data['vm_uuid'],
+                    'virtual_machine_id' => $vm?->id, 'vm_uuid' => $vmUuid, ...($serviceUuid ? ['colocation_service_uuid' => $serviceUuid] : []),
                     'first_observed_at' => $start, 'last_observed_at' => $end,
                 ]);
             } else {
@@ -177,10 +189,16 @@ class NetworkUsageIngestionService
                 return null;
             }
 
-            if ($bucket && ($bucket->vm_uuid !== $data['vm_uuid']
+            if ($bucket && ($serviceUuid || $bucket->colocation_service_uuid)
+                && ($bucket->colocation_service_uuid !== $serviceUuid || $bucket->assignment_id !== $data['assignment_id']
+                    || ! $bucket->interval_start->equalTo($start) || ! $bucket->interval_end->equalTo($end))) {
+                throw new RuntimeException('A colocation bucket revision cannot change its assignment or interval.');
+            }
+
+            if ($bucket && ($bucket->vm_uuid !== $vmUuid
                 || ! $bucket->interval_start->equalTo($start) || ! $bucket->interval_end->equalTo($end))) {
                 $originalPeriod = $bucket->ratings()->latest('revision')->first()?->period;
-                if ($originalPeriod && ($bucket->vm_uuid !== $data['vm_uuid']
+                if ($originalPeriod && ($bucket->vm_uuid !== $vmUuid
                     || $start->lt($originalPeriod->period_start) || $end->gt($originalPeriod->period_end))) {
                     throw new RuntimeException('A rated bucket revision cannot move to another VM or billing period.');
                 }
@@ -189,14 +207,14 @@ class NetworkUsageIngestionService
             $bucket ??= new NetworkUsageBucket(['source' => $source, 'bucket_id' => $data['bucket_id']]);
             $bucket->fill([
                 'revision' => $data['revision'], 'status' => $data['status'], 'virtual_machine_id' => $vm?->id,
-                'vm_uuid' => $data['vm_uuid'], 'assignment_id' => $data['assignment_id'],
+                'vm_uuid' => $vmUuid, ...($serviceUuid ? ['colocation_service_uuid' => $serviceUuid] : []), 'assignment_id' => $data['assignment_id'],
                 'interval_start' => $start, 'interval_end' => $end,
                 'ingress_bytes' => $data['ingress_bytes'], 'egress_bytes' => $data['egress_bytes'],
                 'completeness' => $data['completeness'], 'calculation_version' => $data['calculation_version'] ?? null,
                 'finalized_at' => $data['finalized_at'] ?? null, 'source_updated_at' => $data['updated_at'],
                 'payload_hash' => $hash, 'payload' => $payload,
-                'processing_status' => $vm ? 'pending' : 'quarantined',
-                'processing_error' => $vm ? null : 'Unknown vm_uuid.', 'rated_at' => null,
+                'processing_status' => $serviceUuid ? 'colocation' : ($vm ? 'pending' : 'quarantined'),
+                'processing_error' => $vm || $serviceUuid ? null : 'Unknown vm_uuid.', 'rated_at' => null,
             ])->save();
             $bucket->revisions()->create(['revision' => $data['revision'], 'payload_hash' => $hash, 'payload' => $payload]);
 

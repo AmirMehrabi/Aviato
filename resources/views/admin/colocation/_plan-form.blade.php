@@ -4,6 +4,14 @@
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         @foreach(['name'=>'نام پلن', 'location'=>'مرکز داده', 'rack_units'=>'تعداد U', 'power'=>'برق شامل سرویس (مثلاً ۳۰۰ وات)', 'connectivity'=>'اتصال شبکه (مثلاً پورت ۱ گیگابیت)'] as $key=>$label)<label class="colo-label">{{ $label }}<input class="colo-input" name="{{ $key }}" value="{{ old($key, $editing ? $plan->{$key} : '') }}" required {{ $key === 'rack_units' ? 'type=number min=1 max=48' : 'type=text maxlength=255' }}></label>@endforeach
         <label class="colo-label">نحوه محاسبه ترافیک<select class="colo-input" name="traffic_policy">@foreach(\App\Models\ColocationPlan::TRAFFIC_POLICIES as $key=>$label)<option value="{{ $key }}" @selected(old('traffic_policy', $editing ? $plan->traffic_policy : 'included') === $key)>{{ $label }}</option>@endforeach</select></label>
+        @if(config('colocation.jalali_enrollment_enabled'))
+            <label class="flex items-center gap-2 text-sm">
+                <input type="hidden" name="jalali_billing" value="0">
+                <input type="checkbox" name="jalali_billing" value="1" @checked(old('jalali_billing', $editing && $plan->jalali_billing))>
+                صدور صورتحساب ماهانه شمسی برای سفارش‌های جدید
+            </label>
+            <label class="colo-label">مهلت پرداخت صورتحساب (روز)<input class="colo-input" type="number" name="payment_term_days" min="1" max="365" value="{{ old('payment_term_days', $editing ? $plan->payment_term_days : 7) }}" required></label>
+        @endif
         <label class="colo-label">سهمیه خروجی ماهانه (GB)<input class="colo-input" type="number" name="included_traffic_gb" min="0" max="10000000" value="{{ old('included_traffic_gb', $editing ? $plan->included_traffic_gb : 0) }}" required></label>
         <label class="colo-label">هر GB خروجی قابل پرداخت (تومان)<input class="colo-input" type="number" name="traffic_price_per_gb_toman" min="0" max="100000000" value="{{ old('traffic_price_per_gb_toman', $editing ? intdiv($plan->traffic_price_per_gb, 10) : 0) }}" required></label>
         <label class="colo-label">مالیات (%)<input class="colo-input" type="number" name="tax_rate" min="0" max="100" step="0.01" value="{{ old('tax_rate', $editing ? $plan->tax_rate : (\App\Models\AppSetting::taxEnabled() ? \App\Models\AppSetting::taxRatePercentage() : 0)) }}" required></label>

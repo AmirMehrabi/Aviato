@@ -30,14 +30,14 @@ class ColocationController extends Controller
 
         return view('customer.colocation.index', $this->context($request, $project) + [
             'services' => $services,
-            'plans' => $project->owner->colocation_enabled && ! $project->owner->isSuspended() ? $project->owner->colocationPlans()->where('available', true)->get() : collect(),
+            'plans' => $project->owner->colocation_enabled && ! $project->owner->isSuspended() ? $project->owner->colocationPlans()->where('available', true)->get()->filter(fn (ColocationPlan $plan) => $plan->intervals() !== []) : collect(),
         ]);
     }
 
     public function checkout(Request $request, ColocationPlan $plan)
     {
         $project = $this->projects->activeProject($request, $request->user('customer'));
-        abort_unless($this->projects->canViewBilling($project, $request->user('customer')) && $plan->customer_id === $project->owner_customer_id && $project->owner->colocation_enabled && ! $project->owner->isSuspended() && $plan->available, 404);
+        abort_unless($this->projects->canViewBilling($project, $request->user('customer')) && $plan->customer_id === $project->owner_customer_id && $project->owner->colocation_enabled && ! $project->owner->isSuspended() && $plan->available && $plan->intervals() !== [], 404);
 
         return view('customer.colocation.checkout', $this->context($request, $project) + ['plan' => $plan, 'checkoutKey' => (string) Str::uuid(), 'taxRate' => $this->billing->checkoutRate($project, $plan), 'planVersion' => $this->planVersion($project, $plan)]);
     }

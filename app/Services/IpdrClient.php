@@ -13,6 +13,7 @@ class IpdrClient
     {
         $response = $this->request()->get('/api/v1/usage/buckets', array_filter([
             'cursor' => $cursor,
+            'include_colocation' => 1,
             'limit' => min(1000, max(1, $limit)),
             'from' => $from,
             'to' => $to,

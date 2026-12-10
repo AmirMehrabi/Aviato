@@ -21,7 +21,7 @@ class ColocationPlan extends Model
 
     protected function casts(): array
     {
-        return ['available' => 'boolean', 'monthly_price' => 'integer', 'quarterly_price' => 'integer', 'yearly_price' => 'integer', 'setup_fee' => 'integer', 'included_traffic_gb' => 'integer', 'traffic_price_per_gb' => 'integer', 'tax_rate' => 'float'];
+        return ['available' => 'boolean', 'jalali_billing' => 'boolean', 'payment_term_days' => 'integer', 'monthly_price' => 'integer', 'quarterly_price' => 'integer', 'yearly_price' => 'integer', 'setup_fee' => 'integer', 'included_traffic_gb' => 'integer', 'traffic_price_per_gb' => 'integer', 'tax_rate' => 'float'];
     }
 
     public function customer(): BelongsTo
@@ -31,6 +31,16 @@ class ColocationPlan extends Model
 
     public function intervals(): array
     {
-        return array_filter(self::INTERVALS, fn ($key) => $this->{$key.'_price'} !== null, ARRAY_FILTER_USE_KEY);
+        if ($this->jalali_billing && ! $this->usesJalaliBilling()) {
+            return [];
+        }
+        $intervals = $this->jalali_billing ? ['monthly' => self::INTERVALS['monthly']] : self::INTERVALS;
+
+        return array_filter($intervals, fn ($key) => $this->{$key.'_price'} !== null, ARRAY_FILTER_USE_KEY);
+    }
+
+    public function usesJalaliBilling(): bool
+    {
+        return $this->jalali_billing && config('colocation.jalali_enrollment_enabled');
     }
 }

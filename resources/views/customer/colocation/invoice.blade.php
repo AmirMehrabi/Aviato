@@ -13,15 +13,30 @@
     @if($invoice->status === 'issued' && $lastPayment && in_array($lastPayment->status, ['failed', 'cancelled']))<p role="alert" class="rounded-xl bg-amber-50 p-4 text-sm leading-7 text-amber-900">پرداخت قبلی تأیید نشد. می‌توانید دوباره تلاش کنید. اگر مبلغ از حساب بانکی کم شده، با شناسه پرداخت با پشتیبانی تماس بگیرید.</p>@endif
     <section class="colo-card">
         <div class="flex flex-wrap justify-between gap-4"><div><h2 class="text-xl font-black text-slate-950" dir="ltr">{{ $invoice->number }}</h2><p class="mt-2 text-sm text-slate-500">{{ $service->name }} · {{ $activeProject->name }}</p></div><div class="text-sm leading-7 text-slate-500"><p>صدور: {{ \App\Support\Jalali::format($invoice->issued_at, 'Y/m/d') }}</p><p>{{ $invoice->status === 'paid' ? 'پرداخت: '.\App\Support\Jalali::format($invoice->paid_at) : 'مهلت پرداخت: '.\App\Support\Jalali::format($invoice->due_at, 'Y/m/d') }}</p><strong class="{{ $invoice->status === 'paid' ? 'text-emerald-700' : 'text-amber-700' }}">{{ $invoice->status === 'paid' ? 'پرداخت‌شده' : ($invoice->status === 'void' ? 'لغوشده' : ($invoice->due_at?->isPast() ? 'سررسید گذشته' : 'در انتظار پرداخت')) }}</strong></div></div>
+        @if(isset($invoice->meta['jalali_month']))
+            <div class="mt-6 space-y-3 rounded-xl bg-slate-50 p-4 text-sm leading-7 text-slate-700">
+                @foreach($invoice->items as $item)
+                    @if($rent = $item->meta['rent'] ?? null)
+                        <p>بازه اجاره {{ \App\Support\Jalali::format(\Carbon\CarbonImmutable::parse($rent['from']), 'Y/m/d') }} تا {{ \App\Support\Jalali::format(\Carbon\CarbonImmutable::parse($rent['to']), 'Y/m/d') }}</p>
+                    @elseif($traffic = $item->meta['traffic'] ?? null)
+                        <p>{{ $item->label }} · مصرف {{ number_format($traffic['egress_bytes'] / 1e9, 3) }} GB · سهمیه {{ number_format($traffic['included_bytes'] / 1e9, 3) }} GB</p>
+                    @endif
+                @endforeach
+                @if($invoice->meta['traffic_pending'])
+                    <p>مصرف دوره‌های در انتظار تکمیل IPDR پس از نهایی شدن در صورتحساب بعدی درج می‌شود.</p>
+                @endif
+            </div>
+        @else
         <p class="mt-6 rounded-xl bg-slate-50 p-4 text-sm leading-7 text-slate-700">{{ ($invoice->meta['coverage_pending'] ?? false) ? 'این پرداخت، اولین دوره کامل سرویس را پوشش می‌دهد. تاریخ شروع و پایان پس از تکمیل نصب مشخص می‌شود.' : 'بازه این صورتحساب: از '.\App\Support\Jalali::format($invoice->period_start, 'Y/m/d').' تا '.\App\Support\Jalali::format($invoice->period_end, 'Y/m/d').' (ابتدای دوره بعد).' }}</p>
+        @endif
         @include('customer.corporate.billing-recipient', ['recipient' => $invoice->billingRecipient()])
         @if($invoice->meta['traffic'] ?? false)<div class="mt-5 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm leading-7 text-blue-900"><p>مصرف خروجی نهایی: {{ number_format($invoice->meta['usage_mb'] / 1000, 3) }} GB · سهمیه این ماه: {{ number_format($invoice->meta['included_mb'] / 1000, 3) }} GB</p><p>منبع و توضیح محاسبه: {{ $invoice->meta['source'] }}</p><p class="text-xs">ترافیک هر ماه جداگانه محاسبه می‌شود، حتی اگر فضای رک را سه‌ماهه یا سالانه پرداخت کرده باشید.</p></div>@endif
-        <div class="mt-6 hidden overflow-x-auto sm:block"><table class="w-full min-w-[480px] text-right text-sm"><thead class="border-b border-slate-200 text-xs text-slate-500"><tr><th class="py-3">شرح</th><th>تعداد</th><th>نرخ واحد</th><th class="text-left">مبلغ</th></tr></thead><tbody class="divide-y divide-slate-100">@foreach($invoice->items as $item)<tr><td class="py-4 font-bold">{{ $item->label }}</td><td>{{ (float) $item->quantity }} {{ match ($item->unit) { 'GB' => 'GB', 'setup' => 'بار', default => 'دوره' } }}</td><td>{{ $wallets->format((int) $item->unit_price, $invoice->currency) }}</td><td class="text-left font-bold">{{ $wallets->format($item->subtotal, $invoice->currency) }}</td></tr>@endforeach</tbody></table></div>
+        <div class="mt-6 hidden overflow-x-auto sm:block"><table class="w-full min-w-[480px] text-right text-sm"><thead class="border-b border-slate-200 text-xs text-slate-500"><tr><th class="py-3">شرح</th><th>تعداد</th><th>نرخ واحد</th><th class="text-left">مبلغ</th></tr></thead><tbody class="divide-y divide-slate-100">@foreach($invoice->items as $item)<tr><td class="py-4 font-bold">{{ $item->label }}</td><td>{{ (float) $item->quantity }} {{ match ($item->unit) { 'GB' => 'GB', 'setup' => 'بار', 'adjustment' => '', default => 'دوره' } }}</td><td>{{ $wallets->format((int) $item->unit_price, $invoice->currency) }}</td><td class="text-left font-bold">{{ $wallets->format($item->subtotal, $invoice->currency) }}</td></tr>@endforeach</tbody></table></div>
         <div class="mt-6 divide-y divide-slate-100 sm:hidden">
             @foreach($invoice->items as $item)
                 <div class="py-4">
                     <p class="text-sm font-bold leading-7">{{ $item->label }}</p>
-                    <div class="mt-2 flex flex-wrap justify-between gap-2 text-sm"><span class="text-slate-500">{{ (float) $item->quantity }} {{ match ($item->unit) { 'GB' => 'GB', 'setup' => 'بار', default => 'دوره' } }}</span><strong>{{ $wallets->format($item->subtotal, $invoice->currency) }}</strong></div>
+                    <div class="mt-2 flex flex-wrap justify-between gap-2 text-sm"><span class="text-slate-500">{{ (float) $item->quantity }} {{ match ($item->unit) { 'GB' => 'GB', 'setup' => 'بار', 'adjustment' => '', default => 'دوره' } }}</span><strong>{{ $wallets->format($item->subtotal, $invoice->currency) }}</strong></div>
                     <p class="mt-2 text-xs leading-6 text-slate-500">نرخ واحد: {{ $wallets->format((int) $item->unit_price, $invoice->currency) }}</p>
                 </div>
             @endforeach

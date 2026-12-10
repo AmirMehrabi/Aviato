@@ -8,11 +8,20 @@ use App\Models\ColocationPlan;
 use App\Models\ColocationService;
 use App\Models\Customer;
 use App\Models\Invoice;
+use App\Models\IpAddress;
+use App\Models\IpPool;
+use App\Models\MeteringInventoryAssignment;
 use App\Models\Payment;
 use App\Models\Project;
 use App\Models\ProjectMember;
+use App\Models\ProxmoxServer;
 use App\Models\User;
+use App\Models\VirtualMachine;
 use App\Services\ColocationBillingService;
+use App\Services\ColocationIpService;
+use App\Services\ColocationMonthlyBillingService;
+use App\Services\IpPoolService;
+use App\Services\NetworkUsageIngestionService;
 use App\Services\Payments\MellatClientInterface;
 use App\Services\PaymentService;
 use App\Services\ProjectAccessService;
@@ -21,6 +30,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 class ColocationTest extends TestCase
@@ -496,6 +506,200 @@ class ColocationTest extends TestCase
         $this->assertArrayHasKey('colocation', $blockers);
         $this->actingAs($this->admin, 'admin')->delete('https://admin.localhost/customers/'.$this->customer->id)->assertSessionHasErrors('customer');
         $this->assertNotNull($this->customer->fresh());
+    }
+
+    public function test_combined_invoice_carries_missing_usage_and_applies_later_corrections(): void
+    {
+        config(['colocation.jalali_enrollment_enabled' => true]);
+        $this->travelTo(CarbonImmutable::parse('2027-03-20', 'Asia/Tehran'));
+        $this->plan->update(['jalali_billing' => true, 'payment_term_days' => 12, 'included_traffic_gb' => 1]);
+        $service = $this->paid('monthly');
+        $billing = app(ColocationBillingService::class);
+        $billing->activate($service, now('Asia/Tehran')->toImmutable(), '', $this->admin->id);
+        $pool = $this->meteringPool();
+        $url = 'https://admin.localhost/colocation/services/'.$service->uuid;
+        $ids = $pool->addresses()->pluck('id')->all();
+        $accountant = User::factory()->create(['role' => 'accountant']);
+        $this->actingAs($accountant, 'admin')->post($url.'/ips', ['ip_address_ids' => $ids])->assertForbidden();
+        $this->actingAs($this->admin, 'admin')->post($url.'/ips', ['ip_address_ids' => $ids])->assertRedirect()->assertSessionHasNoErrors();
+        [$a, $b] = $service->meteringAssignments()->orderBy('id')->get()->all();
+
+        $close = CarbonImmutable::parse('2027-03-21 09:00:00', 'Asia/Tehran');
+        $this->travelTo($close->subMinute());
+        $monthly = app(ColocationMonthlyBillingService::class);
+        $this->assertSame(0, $monthly->closeDueMonths());
+        $this->travelTo($close);
+        $this->usage($a, 'a', 1, 2_000_000_000, $close->startOfDay());
+        $this->assertSame(0, $billing->generateRenewals());
+        $this->assertSame(1, $monthly->closeDueMonths());
+        $invoice = $service->invoices()->where('colocation_key', 'like', '%:jalali:1406-01')->firstOrFail();
+        $this->assertEquals($close->addDays(12), $invoice->due_at);
+        $this->assertSame(645161, $invoice->subtotal_amount);
+        $this->assertSame([$b->ip_address], array_values($invoice->meta['traffic_pending'])[0]);
+        $this->assertNull($invoice->items->first()->meta['traffic'] ?? null);
+        $this->assertSame(0, $monthly->closeDueMonths());
+        $this->get($url)->assertOk()->assertSee($b->ip_address);
+        $this->patch($url.'/payment-term', ['payment_term_days' => 14])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(14, $service->fresh()->payment_term_days);
+        $this->assertEquals($close->addDays(12), $invoice->fresh()->due_at);
+        $this->actingAs($this->customer, 'customer')->get('https://cp.localhost/colocation/invoices/'.$invoice->id)->assertOk();
+        $this->complete($billing->pay($invoice, 'mellat'));
+        $this->assertTrue($service->fresh()->paid_through->eq(CarbonImmutable::parse('2027-04-21', 'Asia/Tehran')));
+
+        $this->usage($b, 'b', 1, 500_000_000, $close->startOfDay());
+        $this->travelTo(CarbonImmutable::parse('2027-04-21 09:00:00', 'Asia/Tehran'));
+        $this->assertSame(1, $monthly->closeDueMonths());
+        $withTraffic = $service->invoices()->latest('id')->firstOrFail();
+        $traffic = $withTraffic->items->first(fn ($item) => isset($item->meta['traffic']));
+        $this->assertSame(15000, $traffic->subtotal);
+        $this->assertSame('1405/12', $traffic->meta['traffic']['month']);
+        $this->assertSame(2_500_000_000, $traffic->meta['traffic']['egress_bytes']);
+
+        $this->usage($a, 'a', 2, 0, $close->startOfDay());
+        $this->travelTo(CarbonImmutable::parse('2027-05-22 09:00:00', 'Asia/Tehran'));
+        $this->assertSame(1, $monthly->closeDueMonths());
+        $adjustment = $service->invoices()->latest('id')->firstOrFail()->items->first(fn ($item) => ($item->meta['traffic']['month'] ?? null) === '1405/12');
+        $this->assertSame(-15000, $adjustment->subtotal);
+        $this->assertSame(15000, $traffic->fresh()->subtotal);
+        $this->assertSame(0, $monthly->closeDueMonths());
+        $this->assertDatabaseCount('network_usage_ratings', 0);
+    }
+
+    public function test_attached_ips_are_locked_out_of_vm_and_pool_release_until_detached(): void
+    {
+        config(['colocation.jalali_enrollment_enabled' => true]);
+        $pool = $this->meteringPool();
+        $ip = $pool->addresses()->firstOrFail();
+        $service = $this->paid();
+        $another = $this->paid();
+        $vm = VirtualMachine::create([
+            'customer_id' => $this->customer->id, 'proxmox_server_id' => $pool->proxmox_server_id,
+            'name' => 'VM', 'vmid' => 999, 'hostname' => 'test-vm', 'node' => 'pve1', 'storage' => 'local',
+            'cpu_cores' => 1, 'ram_gb' => 1, 'disk_gb' => 10, 'status' => VirtualMachine::STATUS_RUNNING,
+        ]);
+        $ips = app(ColocationIpService::class);
+        $ipPools = app(IpPoolService::class);
+        $ips->attach($service, [$ip->id], $this->admin->id);
+
+        foreach ([
+            fn () => $ipPools->reserveSpecificForVm($ip, $vm),
+            fn () => $ipPools->assign($ip, $vm),
+            fn () => $ipPools->release($ip),
+        ] as $claim) {
+            try {
+                $claim();
+                $this->fail('A colocation address must be held until its assignment ends.');
+            } catch (\RuntimeException) {
+                $this->assertSame(IpAddress::STATUS_COLOCATION, $ip->fresh()->status);
+            }
+        }
+
+        $old = $service->meteringAssignments()->firstOrFail();
+        $ips->detach($service, $old->assignment_id, $this->admin->id);
+        $ips->releaseExpired();
+        $this->assertSame(IpAddress::STATUS_COLOCATION, $ip->fresh()->status);
+        $this->actingAs($this->admin, 'admin')->delete('https://admin.localhost/ip-pools/'.$pool->id)
+            ->assertRedirect()->assertSessionHasErrors('reservation');
+        $this->travelTo($old->fresh()->valid_until);
+        $ips->releaseExpired();
+        $this->assertFalse($old->fresh()->active);
+        $ips->attach($another, [$ip->id], $this->admin->id);
+        $fresh = $another->meteringAssignments()->firstOrFail();
+        $this->assertNotSame($old->assignment_id, $fresh->assignment_id);
+        $this->assertTrue($old->fresh()->valid_until->eq($fresh->valid_from));
+    }
+
+    public function test_cutover_honors_long_prepaid_terms_and_rejects_overlapping_legacy_usage(): void
+    {
+        config(['colocation.jalali_enrollment_enabled' => true]);
+        $service = $this->paid('quarterly');
+        $billing = app(ColocationBillingService::class);
+        $billing->activate($service, now('Asia/Tehran')->startOfDay()->toImmutable(), '', $this->admin->id);
+        $monthly = app(ColocationMonthlyBillingService::class);
+        $cutover = CarbonImmutable::parse('2026-11-22', 'Asia/Tehran');
+        $monthly->enroll($service, $cutover, 20_000_000, 7, $this->admin->id);
+        $this->travelTo($cutover->setHour(9));
+        $this->assertSame(0, $monthly->closeDueMonths());
+        $this->travelTo(CarbonImmutable::parse('2027-01-21 09:00:00', 'Asia/Tehran'));
+        $this->assertSame(0, $billing->generateRenewals());
+        $this->assertSame(1, $monthly->closeDueMonths());
+        $rent = $service->invoices()->latest('id')->firstOrFail();
+        $this->assertSame('2027-02-01', $rent->period_start->setTimezone('Asia/Tehran')->toDateString());
+        $this->assertSame(12_666_667, $rent->subtotal_amount);
+        $this->expectException(ValidationException::class);
+        $billing->traffic($service, 0, 100, 'Legacy manual', $this->admin->id);
+    }
+
+    public function test_ended_service_still_bills_final_traffic_and_finance_can_post_the_unused_credit_once(): void
+    {
+        config(['colocation.jalali_enrollment_enabled' => true]);
+        $this->travelTo(CarbonImmutable::parse('2027-03-20', 'Asia/Tehran'));
+        $this->plan->update(['jalali_billing' => true, 'traffic_policy' => 'metered']);
+        $service = $this->paid('monthly');
+        $billing = app(ColocationBillingService::class);
+        $billing->activate($service, now('Asia/Tehran')->toImmutable(), '', $this->admin->id);
+        $ending = $service->fresh()->paid_through;
+        $billing->end($service, $ending, 'Scheduled pickup', $this->admin->id);
+
+        $this->travelTo($ending->subDay());
+        $address = $this->meteringPool()->addresses()->firstOrFail();
+        $ips = app(ColocationIpService::class);
+        $ips->attach($service, [$address->id], $this->admin->id);
+        $assignment = $service->meteringAssignments()->firstOrFail();
+        $this->assertTrue($assignment->valid_until->eq($ending));
+        $this->travelTo(CarbonImmutable::parse('2027-04-21 09:00:00', 'Asia/Tehran'));
+        $billing->generateRenewals();
+        $ips->releaseExpired();
+        $this->assertSame('cancelled', $service->fresh()->status);
+        $this->assertSame(IpAddress::STATUS_RELEASED, $address->fresh()->status);
+
+        $monthly = app(ColocationMonthlyBillingService::class);
+        $this->usage($assignment, 'final', 1, 2_000_000_000, $ending);
+        $this->assertSame(1, $monthly->closeDueMonths());
+        $invoice = $service->invoices()->latest('id')->firstOrFail();
+        $this->assertSame(20000, $invoice->subtotal_amount);
+        $this->assertNull($invoice->period_end);
+        $this->complete($billing->pay($invoice, 'mellat'));
+        $this->assertTrue($service->fresh()->paid_through->eq($ending));
+
+        $this->usage($assignment, 'final', 2, 0, $ending);
+        $this->travelTo(CarbonImmutable::parse('2027-05-22 09:00:00', 'Asia/Tehran'));
+        $this->assertSame(0, $monthly->closeDueMonths());
+        $traffic = $service->trafficMonths()->firstOrFail();
+        $url = 'https://admin.localhost/colocation/services/'.$service->uuid.'/traffic-months/'.$traffic->id.'/settlement';
+        $data = ['credit_amount' => 20000, 'reference' => 'bank-reference', 'confirm_settlement' => '1'];
+        $this->actingAs($this->admin, 'admin')->post($url, $data)->assertRedirect()->assertSessionHasNoErrors();
+        $this->post($url, $data)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(0, $traffic->fresh()->invoiced_amount);
+        $this->assertSame(1, $service->events()->where('kind', 'like', 'credit_settled:%')->count());
+        $this->assertSame(20000, $invoice->fresh()->subtotal_amount);
+    }
+
+    private function meteringPool(): IpPool
+    {
+        $server = ProxmoxServer::create([
+            'name' => 'Test node', 'host' => 'pve.local', 'port' => 8006, 'realm' => 'pam', 'username' => 'root',
+            'api_token_id' => 'root@pam!panel', 'api_token_secret' => 'test', 'is_active' => true,
+        ]);
+        $pool = IpPool::create([
+            'proxmox_server_id' => $server->id, 'name' => 'Pool', 'node' => 'pve1', 'network_bridge' => 'vmbr1',
+            'gateway' => '192.0.2.1', 'start_ip' => '192.0.2.50', 'end_ip' => '192.0.2.51', 'is_active' => true,
+            'prefix_length' => 24, 'nameservers' => '1.1.1.1',
+        ]);
+        app(IpPoolService::class)->ensurePoolAddresses($pool);
+
+        return $pool;
+    }
+
+    private function usage(MeteringInventoryAssignment $assignment, string $bucket, int $revision, int $bytes, CarbonImmutable $end): void
+    {
+        app(NetworkUsageIngestionService::class)->receive([[
+            'colocation_service_uuid' => $assignment->colocationService->uuid,
+            'assignment_id' => $assignment->assignment_id, 'bucket_id' => $bucket, 'revision' => $revision,
+            'status' => 'final', 'completeness' => 'complete', 'interval_start' => $assignment->valid_from->toIso8601String(),
+            'interval_end' => $end->toIso8601String(), 'ingress_bytes' => 999_999_999_999, 'egress_bytes' => $bytes,
+            'updated_at' => now()->toIso8601String(),
+        ]]);
     }
 
     private function checkoutData(): array

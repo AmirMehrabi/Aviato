@@ -24,6 +24,8 @@ class IpAddress extends Model
 
     public const STATUS_ASSIGNED = 'assigned';
 
+    public const STATUS_COLOCATION = 'colocation';
+
     public const STATUS_RELEASED = 'released';
 
     public function pool(): BelongsTo

@@ -364,10 +364,11 @@ ZONE;
         $owner = Customer::factory()->create();
         $zone = $this->zone($owner);
         $zone->update(['verified_at' => now(), 'status' => 'pending', 'revision' => 1]);
-        app(CloudDnsService::class)->saveRecords($zone, [['name' => '@', 'type' => 'A', 'ttl' => 300, 'content' => '192.0.2.7']], $owner);
+        app(CloudDnsService::class)->saveRecords($zone, [['name' => 'mail', 'type' => 'A', 'ttl' => 300, 'content' => '192.0.2.7']], $owner);
         $primary = ['serial' => 100, 'rrsets' => [
             ['name' => 'example.ir.', 'type' => 'SOA', 'ttl' => 3600, 'records' => [['content' => 'ns1.aviato.ir. hostmaster.aviato.ir. 100 3600 600 1209600 300', 'disabled' => false]]],
             ['name' => 'example.ir.', 'type' => 'NS', 'ttl' => 3600, 'records' => [['content' => 'ns1.aviato.ir.', 'disabled' => false], ['content' => 'ns2.aviato.ir.', 'disabled' => false]]],
+            ['name' => 'mail.example.ir.', 'type' => 'CNAME', 'ttl' => 300, 'records' => [['content' => 'example.ir.', 'disabled' => false]]],
         ]];
         $caughtUp = false;
         $patches = 0;
@@ -382,10 +383,12 @@ ZONE;
             }
             if ($request->method() === 'PATCH') {
                 $patches++;
-                foreach ($request['rrsets'] as $record) {
-                    unset($record['changetype']);
-                    $primary['rrsets'][] = $record;
-                }
+                [$delete, $replace] = $request['rrsets'];
+                $this->assertSame(['name' => 'mail.example.ir.', 'type' => 'CNAME', 'changetype' => 'DELETE'], $delete);
+                $this->assertSame('REPLACE', $replace['changetype']);
+                $this->assertSame('A', $replace['type']);
+                unset($replace['changetype']);
+                $primary['rrsets'][2] = $replace;
                 $primary['serial']++;
             }
 

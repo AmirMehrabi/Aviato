@@ -15,7 +15,7 @@ class NetworkUsageReconciliationService
         $remoteItems = collect($remote['items'] ?? (isset($remote['vm_uuid']) ? [$remote] : []))->keyBy('vm_uuid');
         $localItems = NetworkUsageBucket::query()
             ->where('source', config('services.ipdr.source', 'ipdr'))
-            ->where('status', 'final')->where('completeness', 'complete')
+            ->whereNotNull('vm_uuid')->where('status', 'final')->where('completeness', 'complete')
             ->where('interval_start', '>=', $from)->where('interval_end', '<=', $to)
             ->when($vmUuid, fn ($query) => $query->where('vm_uuid', $vmUuid))
             ->groupBy('vm_uuid')

@@ -182,13 +182,20 @@ class IpPoolService
 
     public function assign(IpAddress $address, VirtualMachine $vm): void
     {
-        $address->forceFill([
-            'virtual_machine_id' => $vm->id,
-            'status' => IpAddress::STATUS_ASSIGNED,
-            'assigned_at' => now(),
-            'released_at' => null,
-            'reservation_reason' => null,
-        ])->save();
+        DB::transaction(function () use ($address, $vm): void {
+            $current = IpAddress::lockForUpdate()->findOrFail($address->id);
+            if ($current->status === IpAddress::STATUS_COLOCATION) {
+                throw new RuntimeException("IP {$current->address} is assigned to colocation.");
+            }
+            $current->forceFill([
+                'virtual_machine_id' => $vm->id,
+                'status' => IpAddress::STATUS_ASSIGNED,
+                'assigned_at' => now(),
+                'released_at' => null,
+                'reservation_reason' => null,
+            ])->save();
+            $address->refresh();
+        });
     }
 
     public function reserveSpecificForVm(IpAddress $address, VirtualMachine $vm): IpAddress
@@ -249,14 +256,21 @@ class IpPoolService
 
     public function release(IpAddress $address): void
     {
-        $address->forceFill([
-            'virtual_machine_id' => null,
-            'status' => IpAddress::STATUS_RELEASED,
-            'reserved_at' => null,
-            'assigned_at' => null,
-            'released_at' => now(),
-            'reservation_reason' => null,
-        ])->save();
+        DB::transaction(function () use ($address): void {
+            $current = IpAddress::lockForUpdate()->findOrFail($address->id);
+            if ($current->status === IpAddress::STATUS_COLOCATION) {
+                throw new RuntimeException("IP {$current->address} must be detached from its colocation service.");
+            }
+            $current->forceFill([
+                'virtual_machine_id' => null,
+                'status' => IpAddress::STATUS_RELEASED,
+                'reserved_at' => null,
+                'assigned_at' => null,
+                'released_at' => now(),
+                'reservation_reason' => null,
+            ])->save();
+            $address->refresh();
+        });
     }
 
     public function ipConfig(IpAddress $address): string

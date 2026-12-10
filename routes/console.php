@@ -11,6 +11,7 @@ use App\Jobs\ReconcileWalletRestrictions;
 use App\Jobs\RunNetworkIntegration;
 use App\Jobs\SyncDnsZone;
 use App\Models\ApiRequestLog;
+use App\Models\ColocationService;
 use App\Models\Customer;
 use App\Models\DnsZone;
 use App\Models\HetznerAccount;
@@ -21,6 +22,8 @@ use App\Models\VmOperation;
 use App\Models\VmUpgradeOrder;
 use App\Services\CloudDns\CloudDnsService;
 use App\Services\ColocationBillingService;
+use App\Services\ColocationIpService;
+use App\Services\ColocationMonthlyBillingService;
 use App\Services\Domains\DomainLifecycleService;
 use App\Services\Domains\DomainPricingService;
 use App\Services\Domains\IrpowerCatalogService;
@@ -37,6 +40,7 @@ use App\Services\VirtualMachineDeletionService;
 use App\Services\VmBackupService;
 use App\Services\WorkspaceWalletAlertDispatcher;
 use App\Services\WorkspaceWalletAlertService;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -109,11 +113,27 @@ Artisan::command('billing:generate-monthly-invoices', function (InvoiceService $
     $this->info(sprintf('Generated %d monthly invoice(s).', $generated->count()));
 })->purpose('Generate monthly customer usage invoices');
 
-Artisan::command('colocation:bill', function (ColocationBillingService $billing): void {
-    $this->info(sprintf('Created %d renewal invoice(s); sent %d reminder(s).', $billing->generateRenewals(), $billing->sendReminders()));
-})->purpose('Generate co-location renewal invoices, send due reminders, and close ended services');
+Artisan::command('colocation:bill', function (ColocationBillingService $billing, ColocationMonthlyBillingService $monthly): void {
+    $renewals = $billing->generateRenewals();
+    $closed = $monthly->closeDueMonths();
+    $this->info(sprintf('Created %d renewal invoice(s) and %d Jalali invoice(s); sent %d reminder(s).', $renewals, $closed, $billing->sendReminders()));
+})->purpose('Close colocation billing periods, issue invoices, and send reminders');
 
 Schedule::command('colocation:bill')->dailyAt('09:00')->timezone('Asia/Tehran')->withoutOverlapping();
+
+Artisan::command('colocation:release-ips', function (ColocationIpService $ips): void {
+    $ips->releaseExpired();
+})->purpose('Release colocation IPs after their assignment window ends');
+
+Schedule::command('colocation:release-ips')->everyMinute()->withoutOverlapping();
+
+Artisan::command('colocation:preview {service : Service UUID} {date : Gregorian YYYY-MM-DD in the Jalali invoice month}', function (ColocationMonthlyBillingService $monthly): void {
+    $service = ColocationService::where('uuid', $this->argument('service'))->firstOrFail();
+    $month = ColocationMonthlyBillingService::monthStart(CarbonImmutable::parse($this->argument('date'), 'Asia/Tehran'));
+    $statement = $monthly->preview($service, $month);
+    unset($statement['months']);
+    $this->line(json_encode($statement, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+})->purpose('Preview Jalali rent, usage, pending addresses, and credits without issuing an invoice');
 
 Artisan::command('network-usage:sync {--from= : UTC ISO-8601 backfill start} {--to= : UTC ISO-8601 backfill end} {--max-pages=100}', function (NetworkUsageIngestionService $ingestion) {
     $stats = $ingestion->sync($this->option('from'), $this->option('to'), max(1, (int) $this->option('max-pages')));

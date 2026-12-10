@@ -77,7 +77,7 @@ class MeteringInventoryService
             }
         });
 
-        MeteringInventoryAssignment::query()->where('active', true)->whereDoesntHave('virtualMachine')->each(function ($assignment): void {
+        MeteringInventoryAssignment::query()->where('active', true)->whereNotNull('vm_uuid')->whereDoesntHave('virtualMachine')->each(function ($assignment): void {
             $assignment->forceFill(['active' => false, 'valid_until' => now()])->save();
             $this->publish($assignment, 'deactivate');
         });
@@ -87,6 +87,18 @@ class MeteringInventoryService
 
     public function payload(MeteringInventoryAssignment $assignment): array
     {
+        if ($assignment->colocation_service_id) {
+            return [
+                'assignment_id' => $assignment->assignment_id,
+                'colocation_service_uuid' => $assignment->colocationService->uuid,
+                'ip_address' => $assignment->ip_address,
+                'display_name' => $assignment->display_name,
+                'valid_from' => $assignment->valid_from->copy()->utc()->format('Y-m-d\TH:i:s\Z'),
+                'valid_until' => $assignment->valid_until?->copy()->utc()->format('Y-m-d\TH:i:s\Z'),
+                'active' => (bool) $assignment->active,
+            ];
+        }
+
         return [
             'assignment_id' => $assignment->assignment_id,
             'vm_uuid' => $assignment->vm_uuid,
@@ -103,7 +115,7 @@ class MeteringInventoryService
         ];
     }
 
-    private function publish(MeteringInventoryAssignment $assignment, string $action, ?array $payload = null): void
+    public function publish(MeteringInventoryAssignment $assignment, string $action, ?array $payload = null): void
     {
         MeteringInventoryChange::query()->create([
             'assignment_id' => $assignment->assignment_id,

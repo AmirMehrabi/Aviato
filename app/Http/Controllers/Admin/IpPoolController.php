@@ -169,7 +169,11 @@ class IpPoolController extends Controller
             ]);
         }
 
-        $this->ipPools->release($ipAddress);
+        try {
+            $this->ipPools->release($ipAddress);
+        } catch (RuntimeException $exception) {
+            return back()->withErrors(['reservation' => $exception->getMessage()]);
+        }
 
         return redirect()
             ->route('admin.ip-pools.edit', $ipPool)
@@ -190,7 +194,17 @@ class IpPoolController extends Controller
 
     public function destroy(IpPool $ipPool): RedirectResponse
     {
-        $ipPool->delete();
+        $deleted = DB::transaction(function () use ($ipPool): bool {
+            $pool = IpPool::lockForUpdate()->findOrFail($ipPool->id);
+            if ($pool->addresses()->where('status', IpAddress::STATUS_COLOCATION)->lockForUpdate()->first()) {
+                return false;
+            }
+
+            return $pool->delete();
+        });
+        if (! $deleted) {
+            return back()->withErrors(['reservation' => 'Detach the pool’s colocation addresses before deleting this pool.']);
+        }
 
         return redirect()->route('admin.ip-pools.index')->with('status', 'IP pool deleted.');
     }

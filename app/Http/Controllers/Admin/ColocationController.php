@@ -6,10 +6,18 @@ use App\Http\Controllers\Controller;
 use App\Models\ColocationPlan;
 use App\Models\ColocationService;
 use App\Models\Customer;
+use App\Models\IpAddress;
+use App\Models\MeteringInventoryChange;
+use App\Models\NetworkIntegrationRun;
+use App\Models\NetworkUsageBucket;
 use App\Services\ColocationBillingService;
+use App\Services\ColocationIpService;
+use App\Services\ColocationMonthlyBillingService;
 use App\Services\WalletService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -55,6 +63,9 @@ class ColocationController extends Controller
             'tax_rate' => ['required', 'numeric', 'min:0', 'max:100'],
             'terms' => ['required', 'string', 'max:10000'], 'delivery_instructions' => ['nullable', 'string', 'max:5000'],
             'available' => ['required', 'boolean'],
+            'jalali_billing' => ['sometimes', 'boolean'],
+            'payment_term_days' => ['sometimes', 'integer', 'between:1,365'],
+
         ];
         foreach (ColocationPlan::INTERVALS as $interval => $label) {
             $rules[$interval.'_price_toman'] = ['nullable', 'integer', 'min:1', 'max:9000000000'];
@@ -68,6 +79,10 @@ class ColocationController extends Controller
         }
         if (in_array($data['traffic_policy'], ['included', 'metered'], true) && (int) $data['traffic_price_per_gb_toman'] === 0) {
             throw ValidationException::withMessages(['traffic_price_per_gb_toman' => 'نرخ ترافیک قابل محاسبه باید بیشتر از صفر باشد.']);
+        }
+        if (array_key_exists('jalali_billing', $data) && $data['jalali_billing']
+            && (! config('colocation.jalali_enrollment_enabled') || ! ($data['monthly_price_toman'] ?? null))) {
+            throw ValidationException::withMessages(['jalali_billing' => 'برای چرخه شمسی، صورتحساب شمسی و قیمت ماهانه باید فعال باشند.']);
         }
         foreach (['monthly_price', 'quarterly_price', 'yearly_price', 'setup_fee', 'traffic_price_per_gb'] as $field) {
             $data[$field] = isset($data[$field.'_toman']) ? (int) $data[$field.'_toman'] * 10 : null;
@@ -88,7 +103,84 @@ class ColocationController extends Controller
 
     public function show(ColocationService $service)
     {
-        return view('admin.colocation.show', ['service' => $service->load(['customer', 'project', 'invoices.items', 'events']), 'wallets' => app(WalletService::class)]);
+        $service->load(['customer', 'project', 'invoices.items', 'events']);
+        $meteringReady = Schema::hasColumn('metering_inventory_assignments', 'colocation_service_id');
+        if (! $meteringReady) {
+            return view('admin.colocation.show', ['service' => $service, 'wallets' => app(WalletService::class), 'meteringReady' => false]);
+        }
+        $service->load(['meteringAssignments', 'trafficMonths']);
+        $health = NetworkIntegrationRun::whereNotNull('health')->latest('id')->first();
+        $acknowledged = $health && $health->updated_at->gt(now()->subMinutes(5))
+            ? (int) ($health->health['inventory']['cursor'] ?? 0) : 0;
+        $assignmentIds = $service->meteringAssignments->pluck('assignment_id');
+        $eventIds = MeteringInventoryChange::whereIn('assignment_id', $assignmentIds)
+            ->selectRaw('assignment_id, MAX(stream_id) as event_id')->groupBy('assignment_id')->pluck('event_id', 'assignment_id');
+        $lastFinalized = NetworkUsageBucket::where('source', config('services.ipdr.source', 'ipdr'))
+            ->whereIn('assignment_id', $assignmentIds)->where('colocation_service_uuid', $service->uuid)
+            ->where('status', 'final')->where('completeness', 'complete')
+            ->selectRaw('assignment_id, MAX(interval_end) as latest_interval')->groupBy('assignment_id')
+            ->pluck('latest_interval', 'assignment_id');
+
+        return view('admin.colocation.show', [
+            'service' => $service, 'wallets' => app(WalletService::class), 'meteringReady' => true,
+            'availableIps' => IpAddress::whereIn('status', [IpAddress::STATUS_AVAILABLE, IpAddress::STATUS_RELEASED])
+                ->whereNull('virtual_machine_id')->whereHas('pool', fn ($query) => $query->where('is_active', true))
+                ->with('pool')->orderBy('address')->get(),
+            'acknowledged' => $acknowledged, 'eventIds' => $eventIds, 'lastFinalized' => $lastFinalized,
+        ]);
+    }
+
+    public function attachIps(Request $request, ColocationService $service, ColocationIpService $ips)
+    {
+        $data = $request->validate(['ip_address_ids' => ['required', 'array', 'min:1'], 'ip_address_ids.*' => ['required', 'integer', 'distinct']]);
+        $ips->attach($service, $data['ip_address_ids'], $request->user('admin')->id);
+
+        return back()->with('status', 'آدرس‌های IP ثبت شدند.');
+    }
+
+    public function detachIp(Request $request, ColocationService $service, string $assignment, ColocationIpService $ips)
+    {
+        $ips->detach($service, $assignment, $request->user('admin')->id);
+
+        return back()->with('status', 'آدرس در پایان بازه فعلی اندازه‌گیری آزاد می‌شود.');
+    }
+
+    public function enroll(Request $request, ColocationService $service, ColocationMonthlyBillingService $monthly)
+    {
+        $data = $request->validate([
+            'cutover' => ['required', 'date_format:Y-m-d'], 'monthly_rent_toman' => ['required', 'integer', 'between:1,9000000000'],
+            'payment_term_days' => ['required', 'integer', 'between:1,365'], 'confirm_enrollment' => ['accepted'],
+        ]);
+        $monthly->enroll($service, CarbonImmutable::createFromFormat('!Y-m-d', $data['cutover'], 'Asia/Tehran'),
+            (int) $data['monthly_rent_toman'] * ($service->agreement['currency'] === 'IRT' ? 1 : 10),
+            (int) $data['payment_term_days'], $request->user('admin')->id);
+
+        return back()->with('status', 'تاریخ شروع چرخه ماهانه شمسی ثبت شد.');
+    }
+
+    public function paymentTerm(Request $request, ColocationService $service, ColocationBillingService $billing)
+    {
+        $data = $request->validate(['payment_term_days' => ['required', 'integer', 'between:1,365']]);
+        DB::transaction(function () use ($service, $data, $request, $billing): void {
+            $service = ColocationService::lockForUpdate()->findOrFail($service->id);
+            abort_if($service->jalali_monthly_rent === null, 409);
+            $service->update($data);
+            $billing->event($service, 'payment_term_updated', 'مهلت پرداخت صورتحساب‌های آینده تغییر کرد.', $request->user('admin')->id, $data);
+        });
+
+        return back()->with('status', 'مهلت پرداخت صورتحساب‌های آینده ذخیره شد.');
+    }
+
+    public function settleCredit(Request $request, ColocationService $service, int $trafficMonth, ColocationMonthlyBillingService $monthly)
+    {
+        $data = $request->validate([
+            'credit_amount' => ['required', 'integer', 'min:1'],
+            'reference' => ['required', 'string', 'max:255'],
+            'confirm_settlement' => ['accepted'],
+        ]);
+        $monthly->settleEndedCredit($service, $trafficMonth, (int) $data['credit_amount'], $data['reference'], $request->user('admin')->id);
+
+        return back()->with('status', 'تسویه بستانکاری ثبت شد.');
     }
 
     public function progress(Request $request, ColocationService $service, ColocationBillingService $billing)

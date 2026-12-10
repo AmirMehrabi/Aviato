@@ -61,14 +61,16 @@ class ZoneSynchronizer
             $desired[$name.'|NS'] = ['name' => $name, 'type' => 'NS', 'ttl' => 3600, 'records' => array_map(fn ($ns) => ['content' => $ns.'.', 'disabled' => false], config('cloud-dns.nameservers'))];
             $existing = collect($primary['rrsets'] ?? [])->keyBy(fn ($r) => $r['name'].'|'.$r['type']);
             $patch = [];
-            foreach ($desired as $key => $rrset) {
-                if (! isset($existing[$key]) || ! $this->same($existing[$key], $rrset)) {
-                    $patch[] = $rrset + ['changetype' => 'REPLACE'];
-                }
-            }
+            // PowerDNS applies operations in order. Remove obsolete RRsets first so
+            // a CNAME and its replacement can be swapped in a single transaction.
             foreach ($existing as $key => $rrset) {
                 if (! isset($desired[$key]) && ! in_array($rrset['type'], ['SOA', 'DNSKEY', 'RRSIG', 'NSEC', 'NSEC3', 'NSEC3PARAM'], true)) {
                     $patch[] = ['name' => $rrset['name'], 'type' => $rrset['type'], 'changetype' => 'DELETE'];
+                }
+            }
+            foreach ($desired as $key => $rrset) {
+                if (! isset($existing[$key]) || ! $this->same($existing[$key], $rrset)) {
+                    $patch[] = $rrset + ['changetype' => 'REPLACE'];
                 }
             }
             if ($patch !== []) {

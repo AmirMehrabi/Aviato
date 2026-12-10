@@ -151,6 +151,12 @@ Route::domain($adminDomain)->middleware('portal.host:admin')->group(function () 
             Route::patch('services/{service:uuid}/progress', [AdminColocationController::class, 'progress'])->name('progress');
             Route::post('services/{service:uuid}/activate', [AdminColocationController::class, 'activate'])->name('activate');
             Route::post('services/{service:uuid}/traffic', [AdminColocationController::class, 'traffic'])->name('traffic');
+            Route::post('services/{service:uuid}/ips', [AdminColocationController::class, 'attachIps'])->name('ips.attach');
+            Route::delete('services/{service:uuid}/ips/{assignment}', [AdminColocationController::class, 'detachIp'])->name('ips.detach');
+            Route::post('services/{service:uuid}/jalali-billing', [AdminColocationController::class, 'enroll'])->name('jalali.enroll');
+            Route::patch('services/{service:uuid}/payment-term', [AdminColocationController::class, 'paymentTerm'])->name('jalali.payment-term');
+            Route::post('services/{service:uuid}/traffic-months/{trafficMonth}/settlement', [AdminColocationController::class, 'settleCredit'])
+                ->whereNumber('trafficMonth')->name('jalali.settle-credit');
             Route::post('services/{service:uuid}/end', [AdminColocationController::class, 'end'])->name('end');
         });
         Route::get('corporate-requests', [AdminCorporateController::class, 'index'])->name('admin.corporate.index');

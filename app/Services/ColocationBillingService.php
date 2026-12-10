@@ -37,17 +37,21 @@ class ColocationBillingService
             }
             $agreement = $plan->only(['name', 'location', 'rack_units', 'power', 'connectivity', 'traffic_policy', 'included_traffic_gb', 'traffic_price_per_gb', 'currency', 'setup_fee', 'tax_rate', 'terms', 'delivery_instructions']);
             $agreement['recurring_price'] = $plan->{$interval.'_price'};
-            $agreement['calendar'] = 'gregorian_anniversary';
+            $agreement['calendar'] = $plan->usesJalaliBilling() ? 'jalali_monthly' : 'gregorian_anniversary';
             $agreement['timezone'] = 'Asia/Tehran';
             $service = ColocationService::create([
                 'checkout_key' => $checkoutKey, 'customer_id' => $owner->id, 'project_id' => $project->id,
                 'colocation_plan_id' => $plan->id, 'name' => $name, 'billing_interval' => $interval,
                 'agreement' => $agreement, 'accepted_at' => now(),
+                ...($plan->usesJalaliBilling() ? [
+                    'jalali_monthly_rent' => $agreement['recurring_price'],
+                    'payment_term_days' => $plan->payment_term_days,
+                ] : []),
             ]);
             $this->invoice($service, 'initial', [
                 ['label' => 'پیش‌پرداخت اولین دوره — '.$plan->name, 'quantity' => 1, 'unit_price' => $agreement['recurring_price'], 'unit' => $interval],
                 ...($plan->setup_fee > 0 ? [['label' => 'نصب و راه‌اندازی (یک‌بار)', 'quantity' => 1, 'unit_price' => $plan->setup_fee, 'unit' => 'setup']] : []),
-            ], null, null, now()->addDays(7)->toImmutable(), ['initial' => true, 'coverage_pending' => true]);
+            ], null, null, now()->addDays($service->payment_term_days ?? 7)->toImmutable(), ['initial' => true, 'coverage_pending' => true]);
             $this->event($service, 'ordered', 'سفارش ثبت شد. پس از پرداخت، مراحل نصب آغاز می‌شود.');
 
             return $service;
@@ -119,6 +123,12 @@ class ColocationBillingService
                 throw ValidationException::withMessages(['reason' => 'برای شروع در گذشته، دلیل را وارد کنید.']);
             }
             $service->update(['status' => 'active', 'installed_at' => now(), 'billing_starts_at' => $start->setTimezone(config('app.timezone'))]);
+            if ($service->jalali_monthly_rent !== null && ! $service->jalali_billing_from) {
+                $service->update([
+                    'jalali_billing_from' => $start->setTimezone(config('app.timezone')),
+                    'jalali_next_invoice_at' => ColocationMonthlyBillingService::monthStart($start, 1)->setTimezone(config('app.timezone')),
+                ]);
+            }
             $initial = $service->invoices()->where('colocation_key', $service->uuid.':initial')->lockForUpdate()->firstOrFail();
             $meta = $initial->meta;
             $meta['coverage_pending'] = false;
@@ -136,18 +146,29 @@ class ColocationBillingService
         ColocationService::where('status', 'active')->whereNotNull('billing_starts_at')->eachById(function (ColocationService $service) use (&$count): void {
             DB::transaction(function () use ($service, &$count): void {
                 $service = ColocationService::lockForUpdate()->findOrFail($service->id);
+                if ($service->status !== 'active' || $service->jalali_billing_from?->lte($service->billing_starts_at)) {
+                    return;
+                }
                 $period = $service->next_period;
                 // Recover missed scheduler runs without moving the original anniversary.
                 for ($batch = 0; $batch < 120; $batch++, $period++) {
                     $start = $service->boundary($period);
                     $end = $service->boundary($period + 1);
-                    if ($start->gt(now()->addDays(14)) || ($service->ends_at && $start->gte($service->ends_at))) {
+                    if ($start->gt(now()->addDays(14)) || ($service->ends_at && $start->gte($service->ends_at))
+                        || ($service->jalali_billing_from && $start->gte($service->jalali_billing_from))) {
                         break;
                     }
                     if ($service->ends_at && $end->gt($service->ends_at)) {
                         break;
                     }
-                    $this->invoice($service, 'renewal:'.$period, [['label' => 'تمدید '.$service->agreement['name'], 'quantity' => 1, 'unit_price' => $service->agreement['recurring_price'], 'unit' => $service->billing_interval]], $start, $end, $start, ['period' => $period]);
+                    $price = $service->agreement['recurring_price'];
+                    if ($service->jalali_billing_from && $end->gt($service->jalali_billing_from)) {
+                        $fullDays = (int) $start->setTimezone('Asia/Tehran')->diffInDays($end->setTimezone('Asia/Tehran'));
+                        $end = $service->jalali_billing_from;
+                        $days = (int) $start->setTimezone('Asia/Tehran')->diffInDays($end->setTimezone('Asia/Tehran'));
+                        $price = intdiv($price * $days + intdiv($fullDays, 2), $fullDays);
+                    }
+                    $this->invoice($service, 'renewal:'.$period, [['label' => 'تمدید '.$service->agreement['name'], 'quantity' => 1, 'unit_price' => $price, 'unit' => $service->billing_interval]], $start, $end, $start, ['period' => $period]);
                     $count++;
                 }
                 $service->update(['next_period' => $period]);
@@ -170,6 +191,9 @@ class ColocationBillingService
             }
             if ($existing = $service->invoices()->where('colocation_key', $service->uuid.':traffic:'.$month)->first()) {
                 return $existing;
+            }
+            if ($service->jalali_billing_from && $end->gt($service->jalali_billing_from)) {
+                throw ValidationException::withMessages(['month' => 'ترافیک پس از تغییر چرخه از طریق IPDR محاسبه می‌شود.']);
             }
             $includedMb = $service->agreement['traffic_policy'] === 'included' ? $service->agreement['included_traffic_gb'] * 1000 : 0;
             $billableMb = max(0, $usageMb - $includedMb);
@@ -200,6 +224,7 @@ class ColocationBillingService
                 throw ValidationException::withMessages(['ends_at' => 'یک پرداخت تمدید در جریان است؛ پیش از تأیید پایان، نتیجه آن را تعیین کنید.']);
             }
             $service->update(['ends_at' => $end->setTimezone(config('app.timezone'))]);
+            app(ColocationIpService::class)->closeAtServiceEnd($service, $end);
             $service->invoices()->where('period_start', '>=', $end)->where('status', 'issued')->where('colocation_key', 'like', $service->uuid.':renewal:%')->update(['status' => 'void']);
             $this->event($service, 'ending', $message, $adminId, ['ends_at' => $end->toIso8601String()]);
         });
@@ -238,24 +263,43 @@ class ColocationBillingService
         }
     }
 
-    private function refreshPaidThrough(ColocationService $service): void
+    public function refreshPaidThrough(ColocationService $service): void
     {
         if (! $service->billing_starts_at) {
             return;
         }
+
         $through = $service->boundary(0);
-        foreach ($service->invoices()->where('status', 'paid')->where('colocation_key', 'not like', '%:traffic:%')->orderBy('period_start')->get() as $invoice) {
-            if ($invoice->period_start->gt($through)) {
+        foreach ($this->paidRentCoverage($service) as [$start, $end]) {
+            if ($start->gt($through)) {
                 break;
             }
-            if ($invoice->period_end->gt($through)) {
-                $through = $invoice->period_end->toImmutable();
-            }
+            $through = $through->max($end);
         }
-        $service->update(['paid_through' => $through]);
+        $service->update(['paid_through' => $through->setTimezone(config('app.timezone'))]);
     }
 
-    private function invoice(ColocationService $service, string $key, array $lines, ?CarbonImmutable $start, ?CarbonImmutable $end, CarbonImmutable $due, array $meta = []): Invoice
+    /** @return array<array{CarbonImmutable, CarbonImmutable}> */
+    public function paidRentCoverage(ColocationService $service): array
+    {
+        $coverage = [];
+        foreach ($service->invoices()->where('status', 'paid')->whereNotNull('period_end')->get() as $invoice) {
+            if ($invoice->meta['traffic'] ?? false) {
+                continue;
+            }
+
+            foreach ($invoice->meta['rent_coverage'] ?? [[
+                'from' => $invoice->period_start->toIso8601String(), 'to' => $invoice->period_end->toIso8601String(),
+            ]] as $span) {
+                $coverage[] = [CarbonImmutable::parse($span['from']), CarbonImmutable::parse($span['to'])];
+            }
+        }
+        usort($coverage, fn (array $a, array $b) => $a[0] <=> $b[0]);
+
+        return $coverage;
+    }
+
+    public function invoice(ColocationService $service, string $key, array $lines, ?CarbonImmutable $start, ?CarbonImmutable $end, CarbonImmutable $due, array $meta = []): Invoice
     {
         $key = $service->uuid.':'.$key;
         if ($existing = Invoice::where('colocation_key', $key)->first()) {
@@ -275,7 +319,7 @@ class ColocationBillingService
             'total_amount' => $total, 'meta' => array_merge($meta, ['project_id' => $service->project_id]),
         ]);
         foreach ($lines as $line) {
-            $invoice->items()->create(['type' => 'colocation', 'label' => $line['label'], 'quantity' => $line['quantity'], 'unit' => $line['unit'], 'unit_price' => $line['unit_price'], 'subtotal' => $line['amount'] ?? $line['quantity'] * $line['unit_price'], 'meta' => ['project_id' => $service->project_id]]);
+            $invoice->items()->create(['type' => 'colocation', 'label' => $line['label'], 'quantity' => $line['quantity'], 'unit' => $line['unit'], 'unit_price' => $line['unit_price'], 'subtotal' => $line['amount'] ?? $line['quantity'] * $line['unit_price'], 'meta' => ($line['meta'] ?? []) + ['project_id' => $service->project_id]]);
         }
         DB::afterCommit(fn () => $service->customer->notify(new ColocationNotification($service, 'صورتحساب '.$invoice->number.' صادر شد.', $invoice->id)));
 

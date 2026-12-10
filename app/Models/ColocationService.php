@@ -21,7 +21,8 @@ class ColocationService extends Model
 
     protected function casts(): array
     {
-        return ['agreement' => 'array', 'accepted_at' => 'immutable_datetime', 'paid_at' => 'immutable_datetime', 'installed_at' => 'immutable_datetime', 'billing_starts_at' => 'immutable_datetime', 'paid_through' => 'immutable_datetime', 'cancellation_requested_at' => 'immutable_datetime', 'ends_at' => 'immutable_datetime'];
+        return ['agreement' => 'array', 'accepted_at' => 'immutable_datetime', 'paid_at' => 'immutable_datetime', 'installed_at' => 'immutable_datetime', 'billing_starts_at' => 'immutable_datetime', 'paid_through' => 'immutable_datetime', 'cancellation_requested_at' => 'immutable_datetime', 'ends_at' => 'immutable_datetime', 'jalali_billing_from' => 'immutable_datetime',
+            'jalali_next_invoice_at' => 'immutable_datetime', 'jalali_monthly_rent' => 'integer', 'payment_term_days' => 'integer'];
     }
 
     public function customer(): BelongsTo
@@ -42,6 +43,16 @@ class ColocationService extends Model
     public function events(): HasMany
     {
         return $this->hasMany(ColocationEvent::class);
+    }
+
+    public function meteringAssignments(): HasMany
+    {
+        return $this->hasMany(MeteringInventoryAssignment::class);
+    }
+
+    public function trafficMonths(): HasMany
+    {
+        return $this->hasMany(ColocationTrafficMonth::class);
     }
 
     public function boundary(int $period): CarbonImmutable

@@ -48,6 +48,64 @@ class PromotionGiftCardTest extends TestCase
             ->assertNotFound();
     }
 
+    public function test_percentage_campaign_validates_each_required_field_and_uses_the_configured_bonus_cap(): void
+    {
+        config(['promotions.max_bonus_amount' => 500_000]);
+        $admin = User::factory()->create(['role' => AdminRole::Admin]);
+        $url = 'https://admin.localhost/billing/promotions';
+        $campaign = [
+            'name' => 'Percentage campaign',
+            'type' => PromotionCampaign::TYPE_PERCENTAGE,
+            'audience' => PromotionCampaign::AUDIENCE_ALL,
+            'code_count' => 2,
+            'expires_at' => now()->addDay()->toDateTimeString(),
+        ];
+
+        $this->actingAs($admin, 'admin')->get($url.'/create')->assertOk()->assertSee('50,000');
+        $this->from($url.'/create')->post($url, $campaign)
+            ->assertRedirect($url.'/create')
+            ->assertSessionHasErrors(['percentage', 'minimum_top_up_toman', 'maximum_bonus_toman']);
+
+        $campaign += ['percentage' => 20, 'minimum_top_up_toman' => 100_000];
+        $this->post($url, $campaign + ['maximum_bonus_toman' => 50_001])
+            ->assertSessionHasErrors('maximum_bonus_toman')
+            ->assertSessionDoesntHaveErrors(['percentage', 'minimum_top_up_toman']);
+        $this->assertDatabaseCount('promotion_campaigns', 0);
+
+        $this->post($url, $campaign + ['maximum_bonus_toman' => 50_000])
+            ->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('promotion_campaigns', [
+            'type' => PromotionCampaign::TYPE_PERCENTAGE,
+            'status' => 'draft',
+            'claim_mode' => PromotionCampaign::CLAIM_PAYMENT_REQUIRED,
+            'percentage' => 20,
+            'minimum_top_up' => 1_000_000,
+            'maximum_bonus' => 500_000,
+            'maximum_liability' => 1_000_000,
+        ]);
+    }
+
+    public function test_fixed_credit_campaign_preserves_instant_claim_mode(): void
+    {
+        $admin = User::factory()->create(['role' => AdminRole::Admin]);
+
+        $this->actingAs($admin, 'admin')->post('https://admin.localhost/billing/promotions', [
+            'name' => 'Instant credit campaign',
+            'type' => PromotionCampaign::TYPE_CREDIT,
+            'claim_mode' => PromotionCampaign::CLAIM_INSTANT,
+            'audience' => PromotionCampaign::AUDIENCE_ALL,
+            'code_count' => 1,
+            'credit_amount_toman' => 100_000,
+            'expires_at' => now()->addDay()->toDateTimeString(),
+        ])->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('promotion_campaigns', [
+            'type' => PromotionCampaign::TYPE_CREDIT,
+            'claim_mode' => PromotionCampaign::CLAIM_INSTANT,
+            'credit_amount' => 1_000_000,
+        ]);
+    }
+
     public function test_credit_code_is_encrypted_and_redeemed_once_into_active_workspace_wallet(): void
     {
         $manager = User::factory()->create(['role' => AdminRole::Admin]);

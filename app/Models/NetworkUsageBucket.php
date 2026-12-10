@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-#[Fillable(['source', 'bucket_id', 'revision', 'status', 'virtual_machine_id', 'vm_uuid', 'assignment_id', 'interval_start', 'interval_end', 'ingress_bytes', 'egress_bytes', 'completeness', 'calculation_version', 'finalized_at', 'source_updated_at', 'payload_hash', 'payload', 'processing_status', 'processing_error', 'rated_at'])]
+#[Fillable(['source', 'bucket_id', 'revision', 'status', 'virtual_machine_id', 'vm_uuid', 'colocation_service_uuid', 'assignment_id', 'interval_start', 'interval_end', 'ingress_bytes', 'egress_bytes', 'completeness', 'calculation_version', 'finalized_at', 'source_updated_at', 'payload_hash', 'payload', 'processing_status', 'processing_error', 'rated_at'])]
 class NetworkUsageBucket extends Model
 {
     public function virtualMachine(): BelongsTo

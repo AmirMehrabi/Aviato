@@ -8,6 +8,7 @@ use App\Models\MeteringInventoryChange;
 use App\Services\MeteringInventoryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class MeteringInventoryController extends Controller
 {
@@ -33,8 +34,14 @@ class MeteringInventoryController extends Controller
     public function snapshot(MeteringInventoryService $inventory): JsonResponse
     {
         $ceiling = (int) (MeteringInventoryChange::query()->max('stream_id') ?? 0);
-        $items = MeteringInventoryAssignment::query()->where('active', true)->orderBy('id')->get()
-            ->map(fn ($assignment) => ['action' => 'upsert'] + $inventory->payload($assignment));
+        $query = MeteringInventoryAssignment::query();
+        if (Schema::hasColumn('metering_inventory_assignments', 'colocation_service_id')) {
+            $query->where(fn ($query) => $query->where('active', true)->orWhereNotNull('colocation_service_id'))->with('colocationService');
+        } else {
+            $query->where('active', true);
+        }
+        $items = $query->orderBy('id')->get()
+            ->map(fn ($assignment) => ['action' => $assignment->active ? 'upsert' : 'deactivate'] + $inventory->payload($assignment));
 
         return response()->json(['schema_version' => 1, 'items' => $items, 'next_cursor' => (string) $ceiling, 'has_more' => false, 'generated_at' => now()->utc()->format('Y-m-d\TH:i:s\Z')]);
     }
