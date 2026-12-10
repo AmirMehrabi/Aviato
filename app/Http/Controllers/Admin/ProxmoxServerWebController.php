@@ -198,12 +198,12 @@ class ProxmoxServerWebController extends Controller
         }
     }
 
-    public function destroyStaleVirtualMachine(ProxmoxServer $proxmoxServer, VirtualMachine $virtualMachine): RedirectResponse
+    public function destroyStaleVirtualMachine(Request $request, ProxmoxServer $proxmoxServer, VirtualMachine $virtualMachine): RedirectResponse
     {
         abort_unless((int) $virtualMachine->proxmox_server_id === (int) $proxmoxServer->id, 404);
 
         try {
-            $result = $this->staleCleanup->cleanup($virtualMachine, 'admin-single');
+            $result = $this->staleCleanup->cleanup($virtualMachine, 'admin-single', $request->user('admin'));
 
             return back()->with('status', sprintf(
                 'Stale VM #%d was deleted locally. Released IP: %s. Usage accrual: %s.',
@@ -233,7 +233,7 @@ class ProxmoxServerWebController extends Controller
 
         foreach ($vms as $vm) {
             try {
-                $this->staleCleanup->cleanup($vm, 'admin-bulk');
+                $this->staleCleanup->cleanup($vm, 'admin-bulk', $request->user('admin'));
                 $deleted++;
             } catch (Throwable $exception) {
                 $errors[] = '#'.$vm->id.': '.$exception->getMessage();

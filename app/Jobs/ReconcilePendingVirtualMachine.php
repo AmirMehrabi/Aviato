@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\VirtualMachine;
 use App\Services\IpPoolService;
+use App\Services\Notifications\MachineCreatedNotificationService;
 use App\Services\ProxmoxService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable as FoundationQueueable;
@@ -75,6 +76,7 @@ class ReconcilePendingVirtualMachine implements ShouldQueue
                     'reconcile_status' => $status,
                 ]),
             ])->save();
+            app(MachineCreatedNotificationService::class)->notifyAdminAfterProvisioning($vm);
         } catch (Throwable $exception) {
             Log::warning('Pending VM reconciliation failed', [
                 'virtual_machine_id' => $vm->id,

@@ -19,13 +19,12 @@ class NotificationTemplateController extends Controller
         return view('admin.settings.notification-templates', [
             'templates' => $templates->all(), 'defaults' => $templates->catalog(), 'branding' => $templates->branding(),
             'deliveries' => DB::table('notification_deliveries')->latest('id')->paginate(20),
-            'smsNotifications' => $this->smsNotifications(),
+            'smsNotifications' => $this->smsNotifications($templates),
         ]);
     }
 
-    private function smsNotifications(): array
+    private function smsNotifications(NotificationTemplates $templates): array
     {
-        $machineTemplates = AppSetting::getValue('notifications.templates', []);
         $ticketEvents = [
             ['name' => 'تیکت جدید برای مشتری', 'key' => AppSetting::TICKET_KAVENEGAR_CUSTOMER_CREATED_TEMPLATE],
             ['name' => 'تیکت جدید برای مدیر', 'key' => AppSetting::TICKET_KAVENEGAR_ADMIN_NEW_TEMPLATE],
@@ -56,11 +55,11 @@ class NotificationTemplateController extends Controller
                 'active' => $template !== '' && AppSetting::customerWalletNegativeSmsEnabled(),
                 'note' => 'پس از تأیید کاوه‌نگار، در تنظیمات محافظت فضای کاری فعال کنید.'];
         }
-        foreach (['vm_created_customer' => 'ساخت ماشین برای مشتری', 'vm_created_admin' => 'ساخت ماشین برای مدیر'] as $event => $label) {
-            $defaults = app(NotificationTemplates::class)->catalog()[$event];
-            $saved = $machineTemplates[$event] ?? [];
-            $rows[] = ['name' => $label, 'template' => $saved['sms_template'] ?? $defaults['sms_template'],
-                'active' => (bool) ($saved['sms_enabled'] ?? $defaults['sms_enabled']), 'note' => 'Kavenegar Lookup'];
+        foreach ($templates->all() as $template) {
+            if (isset($template['sms_template'])) {
+                $rows[] = ['name' => $template['label'], 'template' => $template['sms_template'],
+                    'active' => (bool) $template['sms_enabled'], 'note' => $template['sms_tokens']];
+            }
         }
 
         return $rows;
@@ -79,24 +78,26 @@ class NotificationTemplateController extends Controller
         ]);
         foreach (['subject', 'body'] as $field) {
             preg_match_all('/\{\{(.*?)\}\}/', $data[$field], $matches);
-            if (array_diff($matches[1], ['machine_id', 'creator_name', 'name', 'title', 'body', 'ticket_number', 'server_name', 'server_ip', 'username', 'amount', 'receipt', 'time', 'ip'])) {
+            if (array_diff($matches[1], ['machine_id', 'creator_name', 'actor_name', 'deletion_result', 'name', 'title', 'body', 'ticket_number', 'server_name', 'server_ip', 'username', 'amount', 'receipt', 'time', 'ip'])) {
                 return back()->withErrors([$field => 'متغیر ناشناخته است. از متغیرهای معرفی‌شده استفاده کنید.'])->withInput();
             }
         }
         $saved = AppSetting::getValue('notifications.templates', []);
         $event = $data['event'];
+        $defaults = $templates->catalog()[$event];
         if ($request->boolean('restore')) {
             unset($saved[$event]);
         } else {
             $saved[$event] = [
                 'subject' => $data['subject'], 'body' => $data['body'],
-                'email_enabled' => $templates->catalog()[$event]['required'] || $request->boolean('email_enabled'),
-                'in_app_enabled' => $request->boolean('in_app_enabled'),
+                'email_enabled' => $defaults['supports_email'] && ($defaults['required'] || $request->boolean('email_enabled')),
+                'in_app_enabled' => $defaults['supports_in_app'] && $request->boolean('in_app_enabled'),
             ];
         }
-        if (! $request->boolean('restore') && str_starts_with($event, 'vm_created_')) {
+        if (! $request->boolean('restore') && isset($defaults['sms_template'])) {
             $saved[$event]['sms_enabled'] = $request->boolean('sms_enabled');
-            $saved[$event]['sms_template'] = $data['sms_template'] ?? $templates->catalog()[$event]['sms_template'];
+            $templateKey = $event === 'vm_created_admin' ? 'sms_template_v2' : 'sms_template';
+            $saved[$event][$templateKey] = $data['sms_template'] ?? $defaults['sms_template'];
         }
         AppSetting::setValue('notifications.templates', $saved, 'json', 'notifications');
 
@@ -128,6 +129,7 @@ class NotificationTemplateController extends Controller
     public function test(Request $request, string $event, NotificationTemplates $templates)
     {
         abort_unless(isset($templates->catalog()[$event]), 404);
+        abort_unless($templates->catalog()[$event]['supports_email'], 404);
         $data = $request->validate(['test_email' => ['required', 'email', 'max:255']]);
         try {
             Mail::mailer('settings_smtp')->to($data['test_email'])->send(new BrandedNotificationMail($event, $this->samples(), route('dashboard'), $templates->catalog()[$event]['required'] ? '123456' : null));
@@ -140,6 +142,6 @@ class NotificationTemplateController extends Controller
 
     private function samples(): array
     {
-        return ['machine_id' => '123', 'creator_name' => 'مشتری نمونه', 'name' => 'همراه آویاتو', 'title' => 'یک خبر از آویاتو', 'body' => 'این یک پیام نمونه برای بررسی قالب است.', 'ticket_number' => 'T-1001', 'server_name' => 'my-cloud', 'server_ip' => '192.0.2.10', 'username' => 'ubuntu', 'initial_password' => 'Example-Only-Change-Me!', 'amount' => '۱۰۰٬۰۰۰ ریال', 'receipt' => 'RCP-00000001', 'time' => now('Asia/Tehran')->format('Y-m-d H:i'), 'ip' => '192.0.2.1'];
+        return ['machine_id' => '123', 'creator_name' => 'مشتری نمونه', 'actor_name' => 'کاربر نمونه', 'deletion_result' => 'ماشین از زیرساخت حذف شد.', 'name' => 'همراه آویاتو', 'title' => 'یک خبر از آویاتو', 'body' => 'این یک پیام نمونه برای بررسی قالب است.', 'ticket_number' => 'T-1001', 'server_name' => 'my-cloud', 'server_ip' => '192.0.2.10', 'username' => 'ubuntu', 'initial_password' => 'Example-Only-Change-Me!', 'amount' => '۱۰۰٬۰۰۰ ریال', 'receipt' => 'RCP-00000001', 'time' => now('Asia/Tehran')->format('Y-m-d H:i'), 'ip' => '192.0.2.1'];
     }
 }

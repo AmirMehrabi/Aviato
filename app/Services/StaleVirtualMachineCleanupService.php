@@ -5,7 +5,9 @@ namespace App\Services;
 use App\Models\IpAddress;
 use App\Models\ProxmoxServer;
 use App\Models\UsageAccrual;
+use App\Models\User;
 use App\Models\VirtualMachine;
+use App\Services\Notifications\AdminOperationalNotifications;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -78,7 +80,7 @@ class StaleVirtualMachineCleanupService
     /**
      * @return array{vm: VirtualMachine, usage_accrual: UsageAccrual|null, released_ip: string|null, deleted_vmid: int|null}
      */
-    public function cleanup(VirtualMachine $vm, string $source = 'manual'): array
+    public function cleanup(VirtualMachine $vm, string $source = 'manual', ?User $requestedBy = null): array
     {
         $vm->loadMissing(['proxmoxServer', 'reservedIpAddress', 'customer', 'bundle']);
 
@@ -94,7 +96,7 @@ class StaleVirtualMachineCleanupService
             throw new RuntimeException('VM still exists on Proxmox; local cleanup was blocked.');
         }
 
-        return DB::transaction(function () use ($vm, $source): array {
+        return DB::transaction(function () use ($vm, $source, $requestedBy): array {
             $locked = VirtualMachine::query()
                 ->with(['reservedIpAddress', 'customer', 'bundle'])
                 ->whereKey($vm->id)
@@ -134,6 +136,10 @@ class StaleVirtualMachineCleanupService
                     ],
                 ]),
             ])->save();
+
+            if ($requestedBy) {
+                app(AdminOperationalNotifications::class)->vmDeletedAfterCommit($locked, $requestedBy->name, providerDeleted: false);
+            }
 
             return [
                 'vm' => $locked,

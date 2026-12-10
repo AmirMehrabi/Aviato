@@ -10,7 +10,7 @@ Deploy the code, run `php artisan migrate --force`, rebuild frontend assets, and
 4. New optional email events start disabled. Enable the desired events individually. Ticket emails additionally require the existing **Ticket settings → Email notifications** switch. Security code emails are mandatory.
 5. Customers can open **Profile → Notification settings** (`/profile/notifications`) to choose email and in-app delivery for optional customer events. These preferences apply across their workspaces. Admins must also enable the selected channel globally.
 
-Available events: password recovery code, login code, email verification code, successful sign-in, password changed through recovery, workspace invitation, workspace wallet balance, VM retention/shutdown/deletion warning, server ready, payment received, node transfer completion (admin), and the existing ticket events for customers/support staff. Existing SMS delivery and SMS template configuration remain in the SMS/ticket settings.
+Available events: password recovery code, login code, email verification code, successful sign-in, password changed through recovery, workspace invitation, workspace wallet balance, VM retention/shutdown/deletion warning, server ready, payment received, node transfer completion (admin), and the existing ticket events for customers/support staff. The template page also manages the VM creation and wallet top-up SMS settings and the admin VM deletion inbox notification.
 
 Subjects and messages support the listed `{{variable}}` placeholders. User content is escaped in the shared branded email layout; saved templates are never executed as Blade or HTML. Authentication codes are inserted separately, so editing a message cannot accidentally remove the code. Each event shows its suggested copy as a reference. `{{body}}` preserves event-specific information such as retention deadlines and ticket details.
 
@@ -35,28 +35,22 @@ When server-ready email is enabled, newly provisioned servers include name, IP a
 
 The initial password travels through encrypted provisioning and email queue payloads; it is not saved back to the VM record, notification inbox, or delivery history. This works for servers created after deployment. Already-hashed passwords cannot be recovered for older servers or manually requeued provisioning jobs. If no password is available, the email explains how to use the configured SSH key or check/reset credentials in the panel. The email requests a password change; it does not force an operating-system password change.
 
-## Machine creation notifications
+## Admin VM and wallet notifications
 
-`vm_created_customer` confirms creation to `created_by_customer_id` (the creator, including when different from the workspace owner). `vm_created_admin` goes to active admins allowed to read virtual machines. Both fire after the new machine record commits, including machines created through the API/admin flows, and do not fire on updates or transaction rollback. This confirms registration, not successful provisioning; the existing server-ready event remains separate. Records without a customer creator do not send these notifications.
+The VM creation email and inbox events confirm registration. The customer SMS still uses `aviato-vm-created-customer` with the machine ID in `%token`. The admin SMS waits for successful initial provisioning with a saved IP. Active admins with VM read access and a mobile number receive it.
 
-Email and in-app channels default to enabled for these two events. Configure them under **Admin → Settings → Templates and notifications**. Customer email/in-app preferences apply to the customer event. SMS has its own checkbox and editable Kavenegar template name on each event. SMS requires the Kavenegar gateway and API key in SMS settings and a recipient phone number; it is queued on the existing `mail` worker and rechecks the SMS switch before sending. SMS delivery retries can produce duplicates if the provider accepts a request before a connection failure.
+| Kavenegar template | `%token` | `%token20` | `%token10` |
+| --- | --- | --- | --- |
+| `aviato-vm-created-admin-v2` | Machine ID | Creator name | VM IP address |
+| `aviato-wallet-topup-admin` | Payment ID | Payer name | Credited amount and currency |
 
-Create and approve these two Kavenegar lookup templates, using the exact names below (or update their names in notification settings). `%token` is the internal machine ID; no credentials are sent by SMS.
+The wallet SMS goes to active admins with billing read access and a mobile number after the gateway payment credits the wallet. It starts disabled. SMS delivery uses the persistent `mail` queue and rechecks permissions, gateway, and settings before sending.
 
-**Name: `aviato-vm-created-customer`**
+The VM deletion event creates an admin inbox entry when a person's delete request completes. It includes the requester's name and the deletion result, and links to the read-only VM details page.
 
-```text
-درخواست ساخت ماشین شما با شناسه %token در آویاتو ثبت شد.
-وضعیت آماده‌سازی را در پنل کاربری بررسی کنید.
-آویاتو
-```
+### SMS cutover
 
-**Name: `aviato-vm-created-admin`**
-
-```text
-ماشین جدید با شناسه %token در آویاتو ثبت شد.
-جزئیات مشتری و وضعیت ماشین را در پنل مدیریت بررسی کنید.
-آویاتو
-```
-
-No database migration is required for these events. Restart queue workers after deploying the code.
+1. Submit missing templates with `php artisan notifications:configure-admin-sms --apply`. Use `--sender` to select the approved Kavenegar line. Run the command without `--apply` to check approval status and confirm the provider's text matches the app's suggested copy.
+2. With a staging recipient, verify names containing spaces, an IPv4 address with dots, an IPv6 address with colons, and a wallet amount with its currency.
+3. Drain legacy VM creation SMS jobs before deploying. Run the migrations and restart queue workers as part of deployment.
+4. Open **Admin → Settings → Templates and notifications** and enable the approved wallet SMS. The admin VM creation SMS carries forward its existing enable switch and uses the new template name.

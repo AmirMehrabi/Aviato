@@ -20,6 +20,7 @@ use App\Services\HetznerCloudService;
 use App\Services\IpPoolService;
 use App\Services\NetworkBillingPolicyAdjustmentService;
 use App\Services\NetworkUsageReportService;
+use App\Services\Notifications\MachineCreatedNotificationService;
 use App\Services\ProxmoxService;
 use App\Services\UsageBalanceService;
 use App\Services\VirtualMachineDeletionService;
@@ -188,7 +189,11 @@ class VirtualMachineController extends Controller
 
     public function show(VirtualMachine $virtualMachine): View|JsonResponse
     {
-        abort_if($virtualMachine->isDeleted(), 404);
+        if ($virtualMachine->isDeleted()) {
+            abort_if(request()->boolean('status_only') || request()->expectsJson(), 404);
+
+            return view('admin.virtual-machines.deleted', ['vm' => $virtualMachine]);
+        }
 
         if (request()->boolean('status_only')) {
             $operation = $virtualMachine->operations()->where('active_vm_id', $virtualMachine->id)->first();
@@ -301,6 +306,8 @@ class VirtualMachineController extends Controller
                         'synced_from_retry_at' => now()->toISOString(),
                     ]),
                 ])->save();
+
+                app(MachineCreatedNotificationService::class)->notifyAdminAfterProvisioning($virtualMachine);
 
                 return back()->with('status', 'Existing Proxmox VM matched this panel VM and was synced.');
             }
@@ -465,7 +472,7 @@ class VirtualMachineController extends Controller
             ->with('status', count($data['vm_ids']).' VM node move task(s) queued. You will receive an admin notification when processing finishes.');
     }
 
-    public function destroy(VirtualMachine $virtualMachine): RedirectResponse
+    public function destroy(Request $request, VirtualMachine $virtualMachine): RedirectResponse
     {
         $virtualMachine->loadMissing(['proxmoxServer', 'reservedIpAddress', 'customer', 'bundle']);
 
@@ -474,7 +481,7 @@ class VirtualMachineController extends Controller
         }
 
         try {
-            $result = $this->deletions->requestDelete($virtualMachine, 'admin');
+            $result = $this->deletions->requestDelete($virtualMachine, 'admin', $request->user('admin'));
         } catch (Throwable $exception) {
             return back()->with('error', 'درخواست حذف VM ثبت نشد: '.$exception->getMessage());
         }

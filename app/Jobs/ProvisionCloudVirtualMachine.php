@@ -6,6 +6,7 @@ use App\Models\VirtualMachine;
 use App\Models\VmBundleLocationMapping;
 use App\Services\HetznerCloudService;
 use App\Services\IpPoolService;
+use App\Services\Notifications\MachineCreatedNotificationService;
 use App\Services\ProxmoxService;
 use App\Services\RouterOsPostInstallationService;
 use App\Services\WalletService;
@@ -48,6 +49,18 @@ class ProvisionCloudVirtualMachine implements ShouldBeEncrypted, ShouldQueue
             ->with(['proxmoxServer', 'cloudImage', 'reservedIpAddress.pool', 'project.owner', 'customer', 'infrastructureLocation.hetznerAccount'])
             ->findOrFail($this->virtualMachineId);
 
+        $initialProvisioning = $vm->provisioning_status === VirtualMachine::PROVISION_PENDING
+            && blank(data_get($vm->remote_state, 'rebuild_requested_at'))
+            && blank(data_get($vm->remote_state, 'rebuild_started_at'));
+        $this->provision($vm, $proxmox, $ipPools, $wallets, $hetzner);
+
+        if ($initialProvisioning) {
+            app(MachineCreatedNotificationService::class)->notifyAdminAfterProvisioning($vm);
+        }
+    }
+
+    private function provision(VirtualMachine $vm, ProxmoxService $proxmox, IpPoolService $ipPools, WalletService $wallets, ?HetznerCloudService $hetzner): void
+    {
         $initialPassword = $this->options['initial_password'] ?? $this->options['bootstrap_password'] ?? null;
         if (filled($initialPassword)) {
             $vm->notificationPasswordEncrypted = Crypt::encryptString($initialPassword);

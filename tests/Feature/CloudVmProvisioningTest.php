@@ -5,16 +5,23 @@ namespace Tests\Feature;
 use App\Jobs\ProvisionCloudVirtualMachine;
 use App\Jobs\RebuildCloudVirtualMachine;
 use App\Jobs\ReconcilePendingVirtualMachine;
+use App\Jobs\SendAdminOperationalSms;
 use App\Models\AppSetting;
 use App\Models\CloudImage;
 use App\Models\Customer;
+use App\Models\HetznerAccount;
+use App\Models\HetznerServerType;
+use App\Models\InfrastructureLocation;
 use App\Models\IpAddress;
 use App\Models\IpPool;
 use App\Models\ProjectMember;
 use App\Models\ProxmoxServer;
+use App\Models\User;
 use App\Models\VirtualMachine;
 use App\Models\VmBundle;
+use App\Models\VmBundleLocationMapping;
 use App\Services\CloudVmProvisioningService;
+use App\Services\HetznerCloudService;
 use App\Services\IpPoolService;
 use App\Services\ProjectAccessService;
 use App\Services\ProxmoxPlacementService;
@@ -24,6 +31,7 @@ use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\FundsCustomerWallet;
 use Tests\TestCase;
@@ -406,11 +414,15 @@ class CloudVmProvisioningTest extends TestCase
 
     public function test_provisioning_filters_the_reserved_ip_without_cloud_init(): void
     {
+        Queue::fake();
+        AppSetting::setValue(AppSetting::SMS_GATEWAY, 'kavenegar');
+        $admin = User::factory()->create(['phone' => '09121234567']);
         [$image, $bundle] = $this->catalog();
         $image->update(['cloud_init_enabled' => false]);
         $customer = Customer::factory()->create();
         $vm = VirtualMachine::create([
             'customer_id' => $customer->id,
+            'created_by_customer_id' => $customer->id,
             'proxmox_server_id' => $image->proxmox_server_id,
             'vm_bundle_id' => $bundle->id,
             'cloud_image_id' => $image->id,
@@ -449,6 +461,8 @@ class CloudVmProvisioningTest extends TestCase
             $mock->shouldReceive('startVm')->once()->ordered()->andReturn(['task_id' => null]);
         });
 
+        Queue::assertNotPushed(SendAdminOperationalSms::class);
+
         (new ProvisionCloudVirtualMachine($vm->id))->handle(
             app(ProxmoxService::class),
             app(IpPoolService::class),
@@ -457,6 +471,50 @@ class CloudVmProvisioningTest extends TestCase
         $this->assertSame(VirtualMachine::PROVISION_READY, $vm->refresh()->provisioning_status);
         $this->assertSame('02:00:00:00:00:01', $vm->mac_address);
         $this->assertSame('192.168.10.50', $vm->ip_address);
+        Queue::assertPushed(SendAdminOperationalSms::class, fn ($job) => $job->recipientId === $admin->id
+            && $job->reference === (string) $vm->id && $job->detail === $address->address);
+    }
+
+    public function test_hetzner_provisioning_queues_the_admin_sms_with_the_provider_ip(): void
+    {
+        Queue::fake();
+        AppSetting::setValue(AppSetting::SMS_GATEWAY, 'kavenegar');
+        $admin = User::factory()->create(['phone' => '09121234567']);
+        $customer = Customer::factory()->create(['name' => 'Public Cloud Creator']);
+        [$image, $bundle] = $this->catalog();
+        $account = HetznerAccount::create(['name' => 'Cloud test', 'api_token' => 'test-token', 'is_active' => true]);
+        $location = InfrastructureLocation::create([
+            'provider' => 'hetzner', 'name' => 'Germany', 'remote_name' => 'fsn1', 'hetzner_account_id' => $account->id,
+        ]);
+        $type = HetznerServerType::create(['hetzner_account_id' => $account->id, 'remote_id' => 101, 'name' => 'cx-test']);
+        VmBundleLocationMapping::create([
+            'vm_bundle_id' => $bundle->id, 'infrastructure_location_id' => $location->id,
+            'hetzner_server_type_id' => $type->id, 'is_active' => true,
+        ]);
+        $vm = VirtualMachine::create([
+            'customer_id' => $customer->id, 'created_by_customer_id' => $customer->id, 'name' => 'hetzner-vm',
+            'provider' => 'hetzner', 'infrastructure_location_id' => $location->id,
+            'vm_bundle_id' => $bundle->id, 'cloud_image_id' => $image->id,
+            'provider_metadata' => ['hetzner_price' => ['monthly_price_irr' => 1000000]],
+            'cpu_cores' => 2, 'ram_gb' => 4, 'disk_gb' => 40, 'provisioning_status' => VirtualMachine::PROVISION_PENDING,
+        ]);
+        $this->mock(HetznerCloudService::class, function ($mock): void {
+            $mock->shouldReceive('createServer')->once()->andReturn(['server' => ['id' => 55], 'action' => ['id' => 310]]);
+            $mock->shouldReceive('waitForAction')->once()->andReturnUsing(function (): array {
+                Queue::assertNotPushed(SendAdminOperationalSms::class);
+
+                return ['status' => 'success'];
+            });
+            $mock->shouldReceive('server')->once()->andReturn([
+                'id' => 55, 'status' => 'running', 'public_net' => ['ipv6' => ['ip' => '2001:db8::55']],
+            ]);
+        });
+
+        app()->call([new ProvisionCloudVirtualMachine($vm->id), 'handle']);
+
+        $this->assertSame('2001:db8::55', $vm->fresh()->ip_address);
+        Queue::assertPushed(SendAdminOperationalSms::class, fn ($job) => $job->recipientId === $admin->id
+            && $job->detail === '2001:db8::55' && $job->actorName === 'Public Cloud Creator');
     }
 
     public function test_provisioning_skips_a_vmid_retained_by_a_deleted_panel_record(): void

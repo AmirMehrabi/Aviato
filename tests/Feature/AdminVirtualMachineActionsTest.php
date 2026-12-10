@@ -189,6 +189,11 @@ class AdminVirtualMachineActionsTest extends TestCase
         $this->assertNotNull($vm->deleted_at);
         $this->assertSame('local_finalize', data_get($vm->remote_state, 'delete_steps.0.step'));
         $this->assertSame('missing_proxmox_connection', data_get($vm->remote_state, 'delete_finalized_by'));
+        $notice = $admin->notifications()->where('data->event', 'vm_deleted_admin')->sole()->data;
+        $this->assertSame('vm_deleted_admin', $notice['event']);
+        $this->assertSame($admin->name, $notice['actor_name']);
+        $this->assertStringContainsString('رکورد ماشین فقط از پنل آویاتو حذف شد.', $notice['body']);
+        $this->get($notice['url'])->assertOk()->assertSee($vm->display_name)->assertSee('حذف‌شده');
         Bus::assertNotDispatched(DeleteVirtualMachineJob::class);
     }
 

@@ -996,7 +996,7 @@ class ServerController extends Controller
         $this->activities->record($server, 'delete', 'requested', 'درخواست حذف سرور ثبت شد', null, $request->user('customer'));
 
         try {
-            $result = $this->deletions->requestDelete($server, 'customer');
+            $result = $this->deletions->requestDelete($server, 'customer', $request->user('customer'));
         } catch (Throwable $exception) {
             report($exception);
             $this->activities->record($server, 'delete', 'failed', 'درخواست حذف ثبت نشد', null, $request->user('customer'));

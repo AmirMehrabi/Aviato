@@ -6,6 +6,7 @@ use App\Jobs\SendWalletLifecycleSms;
 use App\Models\AppSetting;
 use App\Models\Customer;
 use App\Models\VirtualMachine;
+use App\Services\Notifications\NotificationTemplates;
 use App\Services\WalletLifecycleNotificationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -30,6 +31,27 @@ class WalletSmsTemplateTest extends TestCase
         Http::assertNotSent(fn ($request) => str_contains($request->url(), 'updatetemplate'));
         $this->assertSame('aviato-negative-credit', AppSetting::customerWalletNegativeSmsTemplate());
         $this->assertNull(AppSetting::getValue('customer.wallet.days_sms_template'));
+    }
+
+    public function test_admin_sms_template_submission_uses_the_configured_token_contract(): void
+    {
+        AppSetting::setValue(AppSetting::KAVENEGAR_API_KEY, 'fake');
+        Http::fake([
+            '*/templatelist.json*' => Http::response(['return' => ['status' => 200], 'entries' => []]),
+            '*/addtemplate.json*' => Http::response(['return' => ['status' => 200]]),
+        ]);
+
+        $this->artisan('notifications:configure-admin-sms --apply')->assertSuccessful();
+        $templates = app(NotificationTemplates::class);
+        foreach (['vm_created_admin', 'wallet_topup_admin'] as $event) {
+            $template = $templates->catalog()[$event];
+            Http::assertSent(fn ($request) => str_contains($request->url(), 'addtemplate.json')
+                && $request['name'] === $template['sms_template']
+                && str_contains($request['textMessage'], '%token20')
+                && str_contains($request['textMessage'], '%token10'));
+        }
+        Http::assertSentCount(3);
+        $this->assertFalse($templates->enabled('wallet_topup_admin', 'sms'));
     }
 
     public function test_lifecycle_sms_is_disabled_by_default_and_deduplicated_per_cycle_when_enabled(): void

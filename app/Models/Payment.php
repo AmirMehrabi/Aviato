@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 
 #[Fillable([
     'customer_id',
+    'initiated_by_customer_id',
     'invoice_id',
     'wallet_id',
     'domain_order_id',

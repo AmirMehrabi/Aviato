@@ -140,7 +140,7 @@ class DomainOrderService
         }
     }
 
-    public function pay(DomainOrder $order, ?string $gateway, bool $walletOnly = false, ?string $paymentMethod = null): ?Payment
+    public function pay(DomainOrder $order, ?string $gateway, bool $walletOnly = false, ?string $paymentMethod = null, ?Customer $initiator = null): ?Payment
     {
         if (! in_array($order->status, ['draft', 'awaiting_payment'], true)) {
             return null;
@@ -151,7 +151,7 @@ class DomainOrderService
         $this->assertPurchasable($order);
         $this->validateSupplier($order);
 
-        return DB::transaction(function () use ($order, $gateway, $walletOnly, $paymentMethod): ?Payment {
+        return DB::transaction(function () use ($order, $gateway, $walletOnly, $paymentMethod, $initiator): ?Payment {
             $order = DomainOrder::lockForUpdate()->findOrFail($order->id);
             if (! in_array($order->status, ['draft', 'awaiting_payment'], true)) {
                 return null;
@@ -191,7 +191,7 @@ class DomainOrderService
                 throw ValidationException::withMessages(['payment' => 'موجودی کیف پول کافی نیست. پرداخت آنلاین را انتخاب کنید یا کیف پول را شارژ کنید.']);
             }
             // Ordinary top-up limits remain untouched. Domain checkout funds the exact shortfall.
-            $payment = app(PaymentService::class)->createTopUp($order->customer, $shortfall, 'تکمیل موجودی سفارش دامنه '.$order->domain, $gateway, domainOrder: $order);
+            $payment = app(PaymentService::class)->createTopUp($order->customer, $shortfall, 'تکمیل موجودی سفارش دامنه '.$order->domain, $gateway, domainOrder: $order, initiator: $initiator);
             $order->update(['payment_id' => $payment->id, 'status' => 'awaiting_payment']);
 
             return $payment;

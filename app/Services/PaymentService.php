@@ -11,6 +11,7 @@ use App\Models\Payment;
 use App\Models\Project;
 use App\Models\WalletTransaction;
 use App\Services\Domains\DomainOrderService;
+use App\Services\Notifications\AdminOperationalNotifications;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentGatewayManager;
 use Illuminate\Http\Request;
@@ -27,7 +28,7 @@ class PaymentService
         private readonly PromotionService $promotions,
     ) {}
 
-    public function createTopUp(Customer $customer, int $amount, ?string $description = null, ?string $provider = null, ?string $promotionCode = null, ?Customer $redeemer = null, ?Project $project = null, ?Request $request = null, ?DomainOrder $domainOrder = null, bool $directDomain = false): Payment
+    public function createTopUp(Customer $customer, int $amount, ?string $description = null, ?string $provider = null, ?string $promotionCode = null, ?Customer $redeemer = null, ?Project $project = null, ?Request $request = null, ?DomainOrder $domainOrder = null, bool $directDomain = false, ?Customer $initiator = null): Payment
     {
         if ($amount <= 0) {
             throw ValidationException::withMessages(['amount' => 'Amount must be greater than zero.']);
@@ -45,6 +46,7 @@ class PaymentService
         $wallet = $this->wallets->walletFor($customer);
         $payment = Payment::create([
             'customer_id' => $customer->id,
+            'initiated_by_customer_id' => $directDomain ? null : ($initiator ?? $redeemer ?? $customer)->id,
             'wallet_id' => $wallet->id,
             'domain_order_id' => $domainOrder?->id,
             'provider' => $provider,
@@ -154,7 +156,7 @@ class PaymentService
             }
             $creditAmount = $payment->domain_order_id && AppSetting::currency() === 'IRT'
                 ? intdiv($payment->amount, 10) : $payment->amount;
-            $this->wallets->credit(
+            $credit = $this->wallets->credit(
                 $payment->customer,
                 $creditAmount,
                 'شارژ کیف پول از طریق '.$gateway->label(),
@@ -171,6 +173,17 @@ class PaymentService
             $this->promotions->completePaymentBonus($payment);
             $this->creditCustomerTopUpBonus($payment, $creditAmount);
             app(DomainOrderService::class)->paymentCompleted($payment);
+
+            if ($payment->type === Payment::TYPE_TOP_UP) {
+                $actorId = $payment->initiated_by_customer_id ?? data_get($payment->gateway_payload, '_aviato_wallet_journey.actor_id');
+                $actor = $actorId ? Customer::find($actorId) : null;
+                app(AdminOperationalNotifications::class)->smsAfterCommit(
+                    'wallet_topup_admin',
+                    (string) $payment->id,
+                    $this->wallets->format($credit->amount, AppSetting::currency()),
+                    ($actor ?? $payment->customer)->name,
+                );
+            }
 
             return $payment->refresh();
         });

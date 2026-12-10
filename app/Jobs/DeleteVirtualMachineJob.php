@@ -308,6 +308,7 @@ class DeleteVirtualMachineJob implements ShouldBeUnique, ShouldQueue
             $this->recordHistory($vm, $history);
             $deletions->finalizeLocalDelete($vm, 'remote_deleted', [
                 'step' => 'remote_deleted',
+                'provider_deleted' => ! $remoteMissing,
                 'node' => $node,
                 'vmid' => $vmid,
             ]);
@@ -485,6 +486,7 @@ class DeleteVirtualMachineJob implements ShouldBeUnique, ShouldQueue
             ])->save();
 
             $server = $hetzner->server($account, $vm->remote_id);
+            $providerDeleted = false;
             $history[] = ['step' => 'status', 'result' => $server, 'at' => now()->toISOString()];
             $this->recordHistory($vm, $history);
 
@@ -508,11 +510,17 @@ class DeleteVirtualMachineJob implements ShouldBeUnique, ShouldQueue
 
                 $delete = $hetzner->deleteServer($account, $vm->remote_id);
                 $history[] = ['step' => 'delete', 'result' => $delete, 'at' => now()->toISOString()];
+                $actionId = $delete['action']['id'] ?? null;
+                if ($actionId) {
+                    $history[] = ['step' => 'delete_wait', 'result' => $hetzner->waitForAction($account, $actionId)];
+                }
+                $providerDeleted = ! ($delete['missing'] ?? false);
             }
 
             $this->recordHistory($vm, $history);
             $deletions->finalizeLocalDelete($vm, 'hetzner_remote_deleted', [
                 'step' => 'remote_deleted',
+                'provider_deleted' => $providerDeleted,
                 'remote_id' => $vm->remote_id,
             ]);
         } catch (Throwable $exception) {

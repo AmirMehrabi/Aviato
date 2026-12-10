@@ -17,7 +17,7 @@
         </div>
         <button class="rounded-lg bg-blue-600 px-5 py-3 text-sm font-bold text-white">ذخیره هویت ایمیل</button>
     </form>
-    <p class="rounded-lg bg-slate-100 p-4 text-sm leading-7">متغیرهای مجاز: <span dir="ltr">@{{machine_id}}, @{{creator_name}}, @{{name}}, @{{title}}, @{{body}}, @{{ticket_number}}, @{{server_name}}, @{{server_ip}}, @{{username}}, @{{amount}}, @{{receipt}}, @{{time}}, @{{ip}}</span>. متن ساده بنویسید؛ HTML و کد اجرا نمی‌شوند. کد امنیتی و اطلاعات ورود اولیه سرور به‌طور خودکار و جدا از متن ایمیل درج می‌شوند. رمز سرور در اعلان داخل پنل نمایش داده نمی‌شود. متغیرهای هر رویداد را در متن پیشنهادی آن ببینید.</p>
+    <p class="rounded-lg bg-slate-100 p-4 text-sm leading-7">متغیرهای مجاز: <span dir="ltr">@{{machine_id}}, @{{creator_name}}, @{{actor_name}}, @{{deletion_result}}, @{{name}}, @{{title}}, @{{body}}, @{{ticket_number}}, @{{server_name}}, @{{server_ip}}, @{{username}}, @{{amount}}, @{{receipt}}, @{{time}}, @{{ip}}</span>. متن ساده بنویسید؛ HTML و کد اجرا نمی‌شوند. کد امنیتی و اطلاعات ورود اولیه سرور به‌طور خودکار و جدا از متن ایمیل درج می‌شوند. رمز سرور در اعلان داخل پنل نمایش داده نمی‌شود. متغیرهای هر رویداد را در متن پیشنهادی آن ببینید.</p>
     <section class="rounded-2xl border border-slate-200 bg-white p-5">
         <h2 class="text-lg font-black">فهرست پیامک‌های Kavenegar</h2>
         <p class="mt-1 text-sm leading-6 text-slate-500">نام فعلی قالب و وضعیت کانال پیامکی هر اعلان. تنظیم نام و فعال‌سازی برای هر گروه از تنظیمات مربوطه انجام می‌شود.</p>
@@ -37,37 +37,53 @@
     </section>
     @foreach($templates as $event => $template)
         <details id="{{ $event }}" class="rounded-2xl border border-slate-200 bg-white p-5" @if(old('event') === $event) open @endif>
-            <summary class="cursor-pointer font-black">{{ $template['label'] }} <span class="text-xs font-normal text-slate-500">{{ $template['required'] ? 'پیام ضروری' : ($template['email_enabled'] ? 'ایمیل فعال' : 'ایمیل غیرفعال') }}</span></summary>
+            <summary class="cursor-pointer font-black">{{ $template['label'] }} @if($template['supports_email'])<span class="text-xs font-normal text-slate-500">{{ $template['required'] ? 'پیام ضروری' : ($template['email_enabled'] ? 'ایمیل فعال' : 'ایمیل غیرفعال') }}</span>@endif</summary>
             <form method="POST" action="{{ route('admin.settings.notifications.update') }}" class="mt-5 space-y-4">
                 @csrf @method('PATCH')
                 <input type="hidden" name="event" value="{{ $event }}">
-                <label class="block text-sm font-bold">موضوع ایمیل<input name="subject" value="{{ old('event') === $event ? old('subject') : $template['subject'] }}" required maxlength="200" class="mt-2 w-full rounded-lg border border-slate-200 p-3"></label>
+                @if($template['supports_email'] || $template['supports_in_app'])
+                <label class="block text-sm font-bold">عنوان اعلان<input name="subject" value="{{ old('event') === $event ? old('subject') : $template['subject'] }}" required maxlength="200" class="mt-2 w-full rounded-lg border border-slate-200 p-3"></label>
                 <label class="block text-sm font-bold">متن پیام<textarea name="body" rows="6" required maxlength="10000" class="mt-2 w-full rounded-lg border border-slate-200 p-3">{{ old('event') === $event ? old('body') : $template['body'] }}</textarea></label>
                 <div class="flex gap-6">
                     <input type="hidden" name="email_enabled" value="0">
-                    <label><input type="checkbox" name="email_enabled" value="1" @checked($template['email_enabled']) @disabled($template['required'])> ایمیل</label>
+                    @if($template['supports_email'])<label><input type="checkbox" name="email_enabled" value="1" @checked($template['email_enabled']) @disabled($template['required'])> ایمیل</label>@endif
                     @if($template['required'])<input type="hidden" name="email_enabled" value="1">@endif
                     <input type="hidden" name="in_app_enabled" value="0">
-                    @unless($template['required'])<label><input type="checkbox" name="in_app_enabled" value="1" @checked($template['in_app_enabled'])> اعلان داخل پنل</label>@endunless
+                    @if($template['supports_in_app'] && ! $template['required'])<label><input type="checkbox" name="in_app_enabled" value="1" @checked($template['in_app_enabled'])> اعلان داخل پنل</label>@endif
                 </div>
+                @else
+                    <input type="hidden" name="subject" value="{{ $template['subject'] }}">
+                    <input type="hidden" name="body" value="{{ $template['body'] }}">
+                    <input type="hidden" name="email_enabled" value="0">
+                    <input type="hidden" name="in_app_enabled" value="0">
+                @endif
                 @if(isset($template['sms_template']))
                     <input type="hidden" name="sms_enabled" value="0">
                     <label><input type="checkbox" name="sms_enabled" value="1" @checked($template['sms_enabled'])> پیامک Kavenegar</label>
                     <x-form.input name="sms_template" label="نام قالب Kavenegar" :value="$template['sms_template']" dir-ltr required />
-                    <p class="text-sm text-slate-500">متغیر %token شناسه ماشین است. ابتدا قالب را در Kavenegar ایجاد و تأیید کنید.</p>
+                    <p class="text-sm text-slate-500">{{ $template['sms_tokens'] }}. ابتدا قالب را در Kavenegar ایجاد و تأیید کنید.</p>
+                    @isset($template['sms_body'])
+                        <p class="whitespace-pre-line rounded-lg bg-slate-50 p-3 text-sm">{{ $template['sms_body'] }}</p>
+                    @endisset
                 @endif
                 <div class="flex flex-wrap gap-3">
                     <button class="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white">ذخیره قالب</button>
                     <button name="restore" value="1" class="rounded-lg border border-slate-200 px-4 py-2 text-sm">بازگردانی متن و تنظیمات پیشنهادی</button>
-                    <a href="{{ route('admin.settings.notifications.preview', $event) }}" target="_blank" rel="noopener" class="rounded-lg border border-slate-200 px-4 py-2 text-sm">پیش‌نمایش نسخه ذخیره‌شده</a>
+                    @if($template['supports_email'] || $template['supports_in_app'])
+                        <a href="{{ route('admin.settings.notifications.preview', $event) }}" target="_blank" rel="noopener" class="rounded-lg border border-slate-200 px-4 py-2 text-sm">پیش‌نمایش نسخه ذخیره‌شده</a>
+                    @endif
                 </div>
+                @if($template['supports_email'] || $template['supports_in_app'])
                 <details class="text-sm text-slate-500"><summary class="cursor-pointer">مشاهده متن پیشنهادی</summary><p class="mt-2 whitespace-pre-line">{{ $defaults[$event]['subject'] }}<br>{{ $defaults[$event]['body'] }}</p></details>
+                @endif
             </form>
+            @if($template['supports_email'])
             <form method="POST" action="{{ route('admin.settings.notifications.test', $event) }}" class="mt-5 space-y-3 border-t border-slate-100 pt-4">
                 @csrf
                 <x-form.input name="test_email" type="email" label="گیرنده نمونه (از قالب ذخیره‌شده)" :value="auth('admin')->user()->email" dir-ltr required />
                 <button class="rounded-lg border border-blue-200 px-4 py-2 text-sm font-bold text-blue-600">ارسال نمونه</button>
             </form>
+            @endif
         </details>
     @endforeach
     <section class="overflow-x-auto rounded-2xl border border-slate-200 bg-white p-5">

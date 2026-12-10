@@ -212,7 +212,7 @@ class VirtualMachineController extends Controller
         }
         $vm = $this->visibleVm($request, $project, $virtualMachine, true);
         $request->validate(['confirmation' => ['required', 'string', Rule::in([$vm->display_name])]]);
-        $result = $this->deletions->requestDelete($vm, 'api');
+        $result = $this->deletions->requestDelete($vm, 'api', $customer);
 
         return VirtualMachineResource::make($result['vm']->load(['project', 'bundle', 'cloudImage', 'infrastructureLocation']))->additional(['meta' => ['request_id' => $request->attributes->get('api_request_id'), 'deletion_status' => $result['status'], 'queued' => $result['queued'], 'finalized' => $result['finalized']]]);
     }

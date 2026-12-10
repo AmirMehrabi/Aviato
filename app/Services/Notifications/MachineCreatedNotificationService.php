@@ -6,6 +6,7 @@ use App\Jobs\SendMachineCreatedSms;
 use App\Models\AppSetting;
 use App\Models\User;
 use App\Models\VirtualMachine;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -27,10 +28,43 @@ class MachineCreatedNotificationService
         });
     }
 
+    public function notifyAdminAfterProvisioning(VirtualMachine $vm): void
+    {
+        try {
+            DB::transaction(function () use ($vm): void {
+                $provisioned = VirtualMachine::query()->lockForUpdate()->find($vm->id);
+                if (! $provisioned || $provisioned->provisioning_status !== VirtualMachine::PROVISION_READY
+                    || $provisioned->isDeleted() || $provisioned->isDeleting() || $provisioned->initial_provisioning_notified_at
+                    || filled(data_get($provisioned->remote_state, 'rebuild_requested_at'))
+                    || filled(data_get($provisioned->remote_state, 'rebuild_started_at'))) {
+                    return;
+                }
+
+                $creator = $provisioned->creator;
+                if (! $creator) {
+                    return;
+                }
+
+                if (blank($provisioned->ip_address)) {
+                    Log::warning('Provisioned VM has no IP for the admin creation SMS.', ['virtual_machine_id' => $vm->id]);
+
+                    return;
+                }
+
+                $provisioned->forceFill(['initial_provisioning_notified_at' => now()])->saveQuietly();
+                app(AdminOperationalNotifications::class)->smsAfterCommit(
+                    'vm_created_admin', (string) $vm->id, $provisioned->ip_address, $creator->name,
+                );
+            });
+        } catch (Throwable) {
+            Log::warning('Unable to prepare admin VM creation SMS.', ['virtual_machine_id' => $vm->id]);
+        }
+    }
+
     private function deliver(object $recipient, string $event, array $variables, string $url): void
     {
         app(NotificationEventSubscriber::class)->notify($recipient, $event, $variables, $url);
-        if (blank($recipient->phone) || AppSetting::smsGateway() !== 'kavenegar'
+        if ($event !== 'vm_created_customer' || blank($recipient->phone) || AppSetting::smsGateway() !== 'kavenegar'
             || ! app(NotificationTemplates::class)->enabled($event, 'sms', $recipient)) {
             return;
         }

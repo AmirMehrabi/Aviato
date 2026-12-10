@@ -182,7 +182,7 @@ class DomainCheckoutController extends Controller
             }
         });
         try {
-            $payment = $orders->pay($order->fresh(), $data['gateway'] ?? null, paymentMethod: $data['payment_method'] ?? null);
+            $payment = $orders->pay($order->fresh(), $data['gateway'] ?? null, paymentMethod: $data['payment_method'] ?? null, initiator: $request->user('customer'));
         } catch (RuntimeException|PaymentGatewayException) {
             return $this->redirectTo('customer.domains.orders.show', ['order' => $order, 'step' => 'review'])->withErrors(['payment' => 'ارتباط با سرویس پرداخت یا دامنه برقرار نشد. سفارش محفوظ است؛ کمی بعد دوباره تلاش کنید.'])->withInput();
         }

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SendAdminOperationalSms;
 use App\Models\AppSetting;
 use App\Models\BillingIdentity;
 use App\Models\CorporateProfile;
@@ -11,6 +12,7 @@ use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\ProjectMember;
 use App\Models\ProxmoxServer;
+use App\Models\User;
 use App\Models\VirtualMachine;
 use App\Models\VmBundle;
 use App\Models\WalletTransaction;
@@ -30,6 +32,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -49,12 +52,16 @@ class CustomerWalletBillingTest extends TestCase
 
     public function test_customer_can_complete_mellat_top_up_flow_once(): void
     {
+        $admin = $this->enableAdminTopUpSms();
+        User::factory()->create(['phone' => '09121234569', 'role' => 'custom', 'permissions' => ['virtual-machines.read']]);
         $customer = Customer::factory()->create();
+        $payer = Customer::factory()->create(['name' => 'Workspace Payment Member']);
         $this->enableMellatGateway();
         $this->fakeMellatClient();
 
-        $payment = app(PaymentService::class)->createTopUp($customer, 200000, 'شارژ کیف پول توسط مشتری');
-        $payment->refresh();
+        $payment = app(PaymentService::class)->createTopUp($customer, 200000, 'شارژ کیف پول توسط مشتری', redeemer: $payer);
+        $this->assertSame($payer->id, $payment->initiated_by_customer_id);
+        Queue::assertNotPushed(SendAdminOperationalSms::class);
 
         $this->actingAs($customer, 'customer');
         $this->get($this->customerBaseUrl.'/wallet/payments/'.$payment->id.'/gateway')
@@ -100,6 +107,17 @@ class CustomerWalletBillingTest extends TestCase
         ]);
 
         $this->assertSame(200000, $customer->wallet()->firstOrFail()->balance);
+        Queue::assertPushed(SendAdminOperationalSms::class, 1);
+        $job = Queue::pushed(SendAdminOperationalSms::class)->sole();
+        $this->assertSame($admin->id, $job->recipientId);
+
+        AppSetting::setValue(AppSetting::KAVENEGAR_API_KEY, 'test-key');
+        Http::fake(['api.kavenegar.com/*' => Http::response(['return' => ['status' => 200]])]);
+        app()->call([$job, 'handle']);
+        Http::assertSent(fn ($request) => $request['template'] === 'aviato-wallet-topup-admin'
+            && $request['token'] === (string) $payment->id
+            && $request['token10'] === '۲۰,۰۰۰ تومان'
+            && $request['token20'] === 'Workspace Payment Member');
     }
 
     public function test_mellat_partial_debt_repayment_completes_and_credits_wallet_only_once(): void
@@ -153,6 +171,7 @@ class CustomerWalletBillingTest extends TestCase
 
     public function test_mellat_callback_mismatch_fails_without_crediting_wallet(): void
     {
+        $this->enableAdminTopUpSms();
         $customer = Customer::factory()->create();
         $this->enableMellatGateway();
         $this->fakeMellatClient();
@@ -170,6 +189,7 @@ class CustomerWalletBillingTest extends TestCase
             'status' => Payment::STATUS_FAILED,
         ]);
         $this->assertDatabaseCount('wallet_transactions', 0);
+        Queue::assertNotPushed(SendAdminOperationalSms::class);
         $this->assertSame(0, $customer->wallet()->firstOrFail()->balance);
     }
 
@@ -1794,6 +1814,7 @@ class CustomerWalletBillingTest extends TestCase
 
     public function test_verified_payment_survives_wallet_lock_and_can_be_reconciled_once_in_its_original_workspace(): void
     {
+        $admin = $this->enableAdminTopUpSms();
         $owner = Customer::factory()->create();
         $default = $owner->ensureDefaultProject();
         $project = $owner->ownedProjects()->create(['name' => 'Payment workspace']);
@@ -1818,6 +1839,7 @@ class CustomerWalletBillingTest extends TestCase
         ])->assertRedirect($resultUrl);
         $this->assertTrue($payment->fresh()->isPending());
         $this->assertDatabaseCount('wallet_transactions', 0);
+        Queue::assertNotPushed(SendAdminOperationalSms::class);
 
         $this->withSession([ProjectAccessService::SESSION_KEY => $default->id])
             ->get($resultUrl)->assertOk()->assertSessionHas(ProjectAccessService::SESSION_KEY, $project->id)
@@ -1831,6 +1853,9 @@ class CustomerWalletBillingTest extends TestCase
         $this->assertDatabaseCount('wallet_transactions', 2);
         $this->assertSame(512_500, WalletTransaction::query()
             ->where('metadata->category', WalletTransaction::CATEGORY_TOP_UP_BONUS)->sole()->amount);
+        Queue::assertPushed(SendAdminOperationalSms::class, 1);
+        Queue::assertPushed(SendAdminOperationalSms::class, fn ($job) => $job->recipientId === $admin->id
+            && $job->reference === (string) $payment->id);
         $this->get($resultUrl)->assertOk()->assertViewHas('paymentNotice.tone', 'success');
     }
 
@@ -1865,6 +1890,39 @@ class CustomerWalletBillingTest extends TestCase
         $payments->completeTopUp($pending);
         $this->assertDatabaseCount('wallet_transactions', 5);
         $this->assertSame(4 * 999 + 123, $customer->wallet->fresh()->balance);
+    }
+
+    public function test_rolled_back_top_up_does_not_send_admin_sms(): void
+    {
+        $this->enableAdminTopUpSms();
+        $customer = Customer::factory()->create();
+        $this->enableMellatGateway();
+        $this->fakeMellatClient();
+        $payments = app(PaymentService::class);
+        $payment = $payments->createTopUp($customer, 2500000);
+
+        DB::beginTransaction();
+        try {
+            $payments->completeTopUp($payment, [
+                'RefId' => $payment->authority, 'ResCode' => '0', 'SaleOrderId' => $payment->id, 'SaleReferenceId' => '127926981246',
+            ]);
+            $this->assertTrue($payment->fresh()->isSuccessful());
+            Queue::assertNotPushed(SendAdminOperationalSms::class);
+        } finally {
+            DB::rollBack();
+        }
+
+        $this->assertTrue($payment->fresh()->isPending());
+        Queue::assertNotPushed(SendAdminOperationalSms::class);
+    }
+
+    private function enableAdminTopUpSms(): User
+    {
+        Queue::fake();
+        AppSetting::setValue(AppSetting::SMS_GATEWAY, 'kavenegar');
+        AppSetting::setValue('notifications.templates', ['wallet_topup_admin' => ['sms_enabled' => true]], 'json');
+
+        return User::factory()->create(['phone' => '09121234568', 'role' => 'custom', 'permissions' => ['billing.read']]);
     }
 
     private function enableMellatGateway(): void

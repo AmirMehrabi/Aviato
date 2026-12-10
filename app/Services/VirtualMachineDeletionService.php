@@ -3,9 +3,12 @@
 namespace App\Services;
 
 use App\Jobs\DeleteVirtualMachineJob;
+use App\Models\Customer;
 use App\Models\IpAddress;
 use App\Models\UsageAccrual;
+use App\Models\User;
 use App\Models\VirtualMachine;
+use App\Services\Notifications\AdminOperationalNotifications;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -20,7 +23,7 @@ class VirtualMachineDeletionService
     /**
      * @return array{status: string, queued: bool, finalized: bool, vm: VirtualMachine}
      */
-    public function requestDelete(VirtualMachine $vm, string $actor = 'system'): array
+    public function requestDelete(VirtualMachine $vm, string $actor = 'system', Customer|User|null $requestedBy = null): array
     {
         Log::info('Virtual machine delete requested', [
             'virtual_machine_id' => $vm->id,
@@ -37,7 +40,7 @@ class VirtualMachineDeletionService
         $queued = false;
         $status = 'queued';
 
-        $vm = DB::transaction(function () use ($vm, &$actor, &$queued, &$status): VirtualMachine {
+        $vm = DB::transaction(function () use ($vm, &$actor, &$queued, &$status, $requestedBy): VirtualMachine {
             $locked = VirtualMachine::query()
                 ->with(['reservedIpAddress', 'customer', 'bundle'])
                 ->whereKey($vm->id)
@@ -119,6 +122,7 @@ class VirtualMachineDeletionService
                         : $locked->status,
                     'delete_requested' => [
                         'actor' => $actor,
+                        'actor_name' => $requestedBy?->name,
                         'requested_at' => now()->toISOString(),
                         'requeued_stale_delete' => $locked->deleteAttemptIsStale(),
                     ],
@@ -236,8 +240,15 @@ class VirtualMachineDeletionService
                 ]),
             ])->save();
             app(VmActivityRecorder::class)->record($locked, 'delete', 'succeeded', 'سرور حذف شد');
-            if (data_get($locked->remote_state, 'delete_requested.actor') === VmWalletRetentionService::DELETE_ACTOR) {
+            $actor = data_get($locked->remote_state, 'delete_requested.actor');
+            if ($actor === VmWalletRetentionService::DELETE_ACTOR) {
                 app(VmWalletRetentionService::class)->notify($locked, 'deleted');
+            } elseif (in_array($actor, ['admin', 'customer', 'api'], true)) {
+                $actorName = data_get($locked->remote_state, 'delete_requested.actor_name')
+                    ?: ($actor === 'admin' ? 'مدیر پنل' : 'کاربر');
+                app(AdminOperationalNotifications::class)->vmDeletedAfterCommit(
+                    $locked, $actorName, (bool) ($remoteEvidence['provider_deleted'] ?? false),
+                );
             }
 
             Log::info('Virtual machine local delete finalization completed', [

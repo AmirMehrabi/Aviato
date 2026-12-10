@@ -8,12 +8,14 @@ use App\Models\IpAddress;
 use App\Models\IpPool;
 use App\Models\ProxmoxServer;
 use App\Models\UsageAccrual;
+use App\Models\User;
 use App\Models\VirtualMachine;
 use App\Services\ProxmoxService;
 use App\Services\StaleVirtualMachineCleanupService;
 use App\Services\VirtualMachineDeletionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Mockery;
 use Tests\Concerns\FundsCustomerWallet;
 use Tests\TestCase;
@@ -160,9 +162,17 @@ class CustomerServerDeletionTest extends TestCase
 
     public function test_delete_job_shuts_down_deletes_and_releases_ip(): void
     {
-        $customer = Customer::factory()->create();
-        $vm = $this->vm($customer, ['status' => VirtualMachine::STATUS_DELETING]);
+        Bus::fake();
+        $customer = Customer::factory()->create(['name' => 'VM Deletion Requester']);
+        $admin = User::factory()->create();
+        $unauthorized = User::factory()->create(['role' => 'custom', 'permissions' => ['billing.read']]);
+        $inactive = User::factory()->create(['is_active' => false]);
+        $vm = $this->vm($customer);
         $address = $this->assignedAddress($vm);
+        $this->actingAs($customer, 'customer')->delete($this->customerBaseUrl.'/servers/'.$vm->uuid, [
+            'delete_confirmation' => $vm->display_name,
+        ])->assertRedirect();
+        $this->assertSame(0, $admin->notifications()->where('data->event', 'vm_deleted_admin')->count());
 
         $this->mock(ProxmoxService::class, function ($mock): void {
             $mock->shouldReceive('vmConfigOrNull')->once()->andReturn(['name' => 'customer-vps-101']);
@@ -184,6 +194,15 @@ class CustomerServerDeletionTest extends TestCase
         $this->assertNull($vm->vmid);
         $this->assertNotNull($vm->deleted_at);
         $this->assertSame(101, data_get($vm->remote_state, 'deleted_vmid'));
+        $notice = $admin->notifications()->where('data->event', 'vm_deleted_admin')->sole()->data;
+        $this->assertSame('vm_deleted_admin', $notice['event']);
+        $this->assertSame('VM Deletion Requester', $notice['actor_name']);
+        $this->assertStringContainsString('ماشین از زیرساخت حذف شد.', $notice['body']);
+        $this->assertSame(0, $unauthorized->notifications()->where('data->event', 'vm_deleted_admin')->count());
+        $this->assertSame(0, $inactive->notifications()->where('data->event', 'vm_deleted_admin')->count());
+
+        app(VirtualMachineDeletionService::class)->finalizeLocalDelete($vm, 'remote_deleted');
+        $this->assertSame(1, $admin->notifications()->where('data->event', 'vm_deleted_admin')->count());
         $this->assertDatabaseHas('ip_addresses', [
             'id' => $address->id,
             'virtual_machine_id' => null,
@@ -284,8 +303,11 @@ class CustomerServerDeletionTest extends TestCase
 
     public function test_delete_job_records_failure_and_keeps_vm_locked(): void
     {
+        Bus::fake();
+        $admin = User::factory()->create();
         $customer = Customer::factory()->create();
-        $vm = $this->vm($customer, ['status' => VirtualMachine::STATUS_DELETING]);
+        $vm = $this->vm($customer);
+        app(VirtualMachineDeletionService::class)->requestDelete($vm, 'api', $customer);
 
         $this->mock(ProxmoxService::class, function ($mock): void {
             $mock->shouldReceive('vmConfigOrNull')->once()->andThrow(new \RuntimeException('Proxmox unavailable'));
@@ -300,10 +322,12 @@ class CustomerServerDeletionTest extends TestCase
         $this->assertSame(VirtualMachine::STATUS_DELETING, $vm->status);
         $this->assertNotNull($vm->delete_failed_at);
         $this->assertSame('Proxmox unavailable', $vm->delete_error);
+        $this->assertSame(0, $admin->notifications()->where('data->event', 'vm_deleted_admin')->count());
     }
 
     public function test_stale_cleanup_charges_usage_releases_ip_and_marks_vm_deleted(): void
     {
+        $admin = User::factory()->create(['name' => 'Stale Cleanup Admin']);
         $customer = Customer::factory()->create();
         $vm = $this->vm($customer, [
             'unbilled_amount' => 750,
@@ -315,7 +339,7 @@ class CustomerServerDeletionTest extends TestCase
             $mock->shouldReceive('assignedGuestVmids')->once()->andReturn([]);
         });
 
-        $result = app(StaleVirtualMachineCleanupService::class)->cleanup($vm, 'test');
+        $result = app(StaleVirtualMachineCleanupService::class)->cleanup($vm, 'admin-single', $admin);
 
         $vm->refresh();
         $this->assertSame(VirtualMachine::STATUS_DELETED, $vm->status);
@@ -334,6 +358,28 @@ class CustomerServerDeletionTest extends TestCase
             'amount' => 750,
         ]);
         $this->assertDatabaseCount('wallet_transactions', 0);
+        $notice = $admin->notifications()->where('data->event', 'vm_deleted_admin')->sole()->data;
+        $this->assertSame('Stale Cleanup Admin', $notice['actor_name']);
+        $this->assertStringContainsString('رکورد ماشین فقط از پنل آویاتو حذف شد.', $notice['body']);
+    }
+
+    public function test_rolled_back_local_delete_does_not_notify_admins(): void
+    {
+        $admin = User::factory()->create();
+        $customer = Customer::factory()->create();
+        $vm = $this->vm($customer, ['node' => null]);
+
+        DB::beginTransaction();
+        try {
+            app(VirtualMachineDeletionService::class)->requestDelete($vm, 'api', $customer);
+            $this->assertTrue($vm->fresh()->isDeleted());
+            $this->assertSame(0, $admin->notifications()->where('data->event', 'vm_deleted_admin')->count());
+        } finally {
+            DB::rollBack();
+        }
+
+        $this->assertFalse($vm->fresh()->isDeleted());
+        $this->assertSame(0, $admin->notifications()->where('data->event', 'vm_deleted_admin')->count());
     }
 
     public function test_stale_cleanup_blocks_when_remote_vmid_still_exists(): void

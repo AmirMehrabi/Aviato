@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\ProcessDomainOrder;
+use App\Jobs\SendAdminOperationalSms;
 use App\Models\AppSetting;
 use App\Models\Customer;
 use App\Models\DomainContact;
@@ -367,6 +368,9 @@ class DomainCommerceTest extends TestCase
 
     public function test_late_direct_payment_for_cancelled_order_is_returned_once_to_wallet(): void
     {
+        User::factory()->create(['phone' => '09121234568']);
+        AppSetting::setValue(AppSetting::SMS_GATEWAY, 'kavenegar');
+        AppSetting::setValue('notifications.templates', ['wallet_topup_admin' => ['sms_enabled' => true]], 'json');
         $this->fakeDirectGateway();
         $order = $this->order();
         $payment = app(DomainOrderService::class)->pay($order, 'zibal', paymentMethod: 'online');
@@ -376,6 +380,7 @@ class DomainCommerceTest extends TestCase
         $this->assertSame('cancelled', $order->fresh()->status);
         $this->assertSame(10000000, $this->customer->wallet->fresh()->balance);
         $this->assertDatabaseCount('domain_claims', 0);
+        Queue::assertNotPushed(SendAdminOperationalSms::class);
         $this->assertSame(1, WalletTransaction::where('type', 'refund')->count());
         $this->get('https://cp.localhost/domains/orders/'.$order->uuid)->assertOk()->assertSee('به حساب بانکی واریز نشده است.');
     }
@@ -812,6 +817,10 @@ class DomainCommerceTest extends TestCase
 
     public function test_irt_checkout_sends_rials_to_gateway_and_credits_wallet_in_tomans(): void
     {
+        $admin = User::factory()->create(['phone' => '09121234568']);
+        $payer = Customer::factory()->create(['name' => 'Domain Checkout Payer']);
+        AppSetting::setValue(AppSetting::SMS_GATEWAY, 'kavenegar');
+        AppSetting::setValue('notifications.templates', ['wallet_topup_admin' => ['sms_enabled' => true]], 'json');
         AppSetting::setValue(AppSetting::BILLING_CURRENCY, 'IRT', 'string', 'billing');
         $gateway = \Mockery::mock(PaymentGatewayInterface::class);
         $gateway->shouldReceive('label')->andReturn('Test gateway');
@@ -823,11 +832,13 @@ class DomainCommerceTest extends TestCase
         $this->app->instance(PaymentGatewayManager::class, $manager);
         $order = $this->order();
         $this->assertSame(1000000, $order->total);
-        $payment = app(DomainOrderService::class)->pay($order, 'test');
+        $payment = app(DomainOrderService::class)->pay($order, 'test', initiator: $payer);
         app(PaymentService::class)->completeTopUp($payment);
         $this->assertSame('funded', $order->fresh()->status);
         $this->assertSame(0, $this->customer->wallet->fresh()->balance);
         $this->assertSame(1000000, (int) WalletTransaction::where('metadata->category', 'wallet_top_up')->value('amount'));
+        Queue::assertPushed(SendAdminOperationalSms::class, fn ($job) => $job->recipientId === $admin->id
+            && $job->reference === (string) $payment->id && $job->actorName === $payer->name && $job->detail === '۱,۰۰۰,۰۰۰ تومان');
     }
 
     public function test_late_payment_for_cancelled_order_only_credits_wallet(): void
